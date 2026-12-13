@@ -1,0 +1,39 @@
+# Сервис разбора ДокАнализ.
+#
+#   mkdir -p data/parses           # один раз, до первого запуска
+#   docker compose up --build
+#   http://localhost:8000/api/v1/health
+#
+# Ollama в этот файл не входит: используется уже запущенный контейнер
+# Ollama на порту 11434 хоста. Если его нет: docker compose --profile ollama up
+#
+# Веб-интерфейс (репозиторий document-classification-system) подключает этот
+# файл через include и поднимает оба сервиса одной командой.
+
+services:
+  parser:
+    build: .
+    image: dokanaliz-parser
+    ports:
+      - "8000:8000"
+    environment:
+      - OLLAMA_HOST=http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Разборы лежат на хосте в ./data/parses/<ID>/ и переживают перезапуск.
+    # Контейнер работает от имени пользователя хоста — файлы результатов
+    # принадлежат ему, а не root.
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./data:/app/data
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  ollama_data:

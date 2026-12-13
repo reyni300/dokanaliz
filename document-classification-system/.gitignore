@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+data/
+documents.db
+blocks_dump.json
+.venv/
+venv/
+*.log
+blocks_dump.json

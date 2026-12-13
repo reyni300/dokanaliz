@@ -1,0 +1,3436 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ДокАнализ — просмотр разбора</title>
+<!-- Просмотр — атомарный блок: ему нужен только ID разбора (?id=...), всё
+     остальное он забирает у сервиса разбора сам. Своей шапки и навигации у
+     него нет, поэтому его можно открыть как страницу или встроить куда угодно:
+     <iframe src="/view?id=<ID разбора>"></iframe> -->
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  /* ── Layout: оригинал | результат, над ними строка текста, под ними лог ── */
+
+  .workspace {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto 1fr auto auto;
+    flex: 1; min-height: 0; height: 100vh;
+  }
+
+  /* ── Плашка «Результат по ссылке» над предпросмотром и результатом ── */
+  .parse-bar {
+    grid-column: 1 / -1; grid-row: 1;
+    display: none; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 10px 18px;
+    background: linear-gradient(90deg, rgba(79,142,247,.16), rgba(124,92,252,.10));
+    border-bottom: 1px solid rgba(79,142,247,.45);
+    border-left: 3px solid var(--accent);
+  }
+  .parse-bar.visible { display: flex; }
+  /* Высота строки над документом постоянная: если бы она росла, когда
+     появляются плашки значений, документ под курсором съезжал бы вниз и
+     курсор оказывался бы уже на соседнем блоке */
+  .parse-bar { flex-wrap: nowrap; height: 112px; overflow: hidden; }
+  /* Документ длинный, и прокручивается вся страница: без закрепления строка
+     уезжала вверх вместе с шапкой панелей, и у нижних блоков текста при
+     наведении не было видно. Строка прилипает к верху окна (или фрейма) и
+     остаётся на экране при любой прокрутке. Фон непрозрачный, чтобы документ
+     под ней не просвечивал. */
+  .parse-bar {
+    position: sticky; top: 0; z-index: 60;
+    background: linear-gradient(90deg, rgba(79,142,247,.16), rgba(124,92,252,.10)), var(--surface);
+    box-shadow: 0 4px 12px rgba(0,0,0,.35);
+  }
+  .parse-bar-id {
+    font-family: var(--mono); font-size: 11px; color: var(--accent);
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 8px; user-select: all; cursor: text; white-space: nowrap;
+  }
+  .parse-bar-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
+  .parse-bar-actions { display: flex; gap: 6px; }
+  .parse-bar-actions .btn { width: auto; padding: 5px 10px; font-size: 11px; text-decoration: none; }
+
+  /* Текст блока под курсором — крупно, над документом */
+  /* Кнопка «Связанные значения»: включена — над документом текст вместе со
+     связанными значениями, выключена — только текст блока под курсором.
+     На подсветку листов не влияет. */
+  .vis-btn.links-toggle {
+    flex: 0 0 auto; align-self: center; width: auto;
+    padding: 8px 12px; font-size: 12px; white-space: nowrap;
+    color: var(--text); border-color: #4a5570;
+  }
+  .vis-btn.links-toggle.active { color: #000; font-weight: 600; box-shadow: 0 0 0 3px rgba(79,142,247,.25); }
+  .raw-link { color: var(--accent); text-decoration: none; white-space: nowrap; }
+  .raw-link:hover { text-decoration: underline; }
+  .focus-box { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+  .focus-context { font-size: 12px; color: #9fb7e8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .focus-text { font-size: 22px; font-weight: 700; color: #ffffff; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .focus-text.number { font-family: var(--mono); letter-spacing: .5px; }
+  .focus-hint { font-size: 14px; font-weight: 500; color: var(--muted); }
+  .focus-values { display: flex; gap: 8px; flex-wrap: nowrap; overflow: hidden; }
+  .focus-values:empty { display: none; }
+  .focus-chip { background: #dbeafe; color: #0b1f44; border: 1px solid #3b82f6; border-radius: 6px; padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+  .focus-chip b { font-family: var(--mono); font-size: 15px; margin-left: 4px; }
+
+  .panel { border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+  .panel:last-child { border-right: none; }
+  /* ── Открыть результат по ID ── */
+  .id-open { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .id-open-title { font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+  .id-open-row { display: flex; gap: 6px; }
+  .id-open-row .search-input { min-width: 0; font-family: var(--mono); font-size: 11px; padding: 6px 8px; }
+  .id-open-row .btn { width: auto; padding: 6px 12px; font-size: 12px; }
+
+  /* ── Preview panel ── */
+  .preview-panel { background: var(--bg); }
+  .preview-body { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; position: relative; padding: 12px; overflow-y: auto; }
+  .preview-empty { text-align: center; color: var(--muted); }
+  .preview-empty-icon { font-size: 44px; margin-bottom: 10px; opacity: .4; }
+
+  /* Image + canvas overlay container.
+     РАНЬШЕ картинка ограничивалась ещё и по высоте (max-height: calc(100vh - 220px))
+     — для высокого узкого чека это ужимало его СИЛЬНЕЕ, чем нужно: браузер
+     одновременно вписывал изображение и по высоте, и по ширине (object-fit:
+     contain), и для типичного длинного чека именно высота была "бутылочным
+     горлышком" — итоговая ширина (а с ней и весь текст/блоки) получалась в
+     разы меньше, чем позволяла панель. Теперь картинка занимает всю ширину
+     панели, а высота растёт свободно — .preview-body и так прокручивается
+     (overflow-y: auto), так что длинный документ просто читается со
+     скроллом, зато крупно и разборчиво. */
+  .preview-img-wrap { display: none; position: relative; width: 100%; }
+  .preview-img-wrap.visible { display: block; }
+  .preview-img { display: block; width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--border); transition: transform .3s ease; }
+  /* Canvas sits exactly on top of the image */
+  #highlightCanvas {
+    position: absolute; top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none; /* mouse passes through to image */
+    border-radius: 6px;
+  }
+  /* Invisible hit-area divs for OCR blocks */
+  #ocrHitLayer {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    pointer-events: all;
+  }
+  .ocr-hit {
+    position: absolute;
+    cursor: crosshair;
+  }
+  .ocr-hit:hover ~ #highlightCanvas { /* handled via JS */ }
+
+  .preview-nav { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); flex-shrink: 0; background: var(--surface); justify-content: space-between; }
+  .nav-arrows { display: flex; align-items: center; gap: 5px; }
+  .nav-btn { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 13px; transition: all .15s; }
+  .nav-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .nav-btn:disabled { opacity: .35; cursor: not-allowed; }
+  .nav-counter { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 55px; text-align: center; }
+  .nav-label { font-size: 11px; color: var(--muted); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ── Results panel ── */
+  .results-panel { background: var(--bg); }
+  .results-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; align-items: center; position: relative; }
+
+  /* ── Annotation panel: white sheet + canvas, same size as left ── */
+  .annotation-wrap {
+    position: relative; display: none;
+    box-shadow: 0 2px 16px rgba(0,0,0,.35);
+    border-radius: 6px; overflow: hidden; flex-shrink: 0;
+  }
+  .annotation-wrap.visible { display: block; }
+  /* Белый лист — такой же размер как левое изображение */
+  .annotation-sheet {
+    display: block; background: #fff;
+    border-radius: 6px;
+    /* размеры выставляются через JS */
+  }
+  .annotation-sheet.hidden { opacity: 0; }
+  #annotationCanvas {
+    position: absolute; top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none; border-radius: 6px;
+  }
+  /* Invisible hit-area divs for blocks on the RIGHT sheet — то же самое, что
+     #ocrHitLayer слева, чтобы можно было навести на блок и справа, а не
+     только слева/в списке значений. */
+  #annoHitLayer {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    pointer-events: all;
+  }
+  /* Кнопки-переключатели видимости фона — теперь живут в nav-барах (не в
+     скроллящемся теле панели), чтобы НЕ сдвигать документ/лист по вертикали
+     относительно друг друга: раньше .visibility-bar рисовался ВНУТРИ
+     results-body, перед annotation-wrap, а слева аналогичного отступа не
+     было — из-за этого верхний край листа справа оказывался ниже верхнего
+     края документа слева, хотя координаты блоков должны совпадать 1-в-1. */
+  .vis-btn {
+    flex: 1; padding: 5px 8px; border-radius: 6px; font-size: 11px;
+    border: 1px solid var(--border); background: var(--card); color: var(--text);
+    cursor: pointer; transition: all .15s; font-family: var(--mono);
+    letter-spacing: .3px;
+  }
+  .vis-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .vis-btn.active { background: var(--accent); border-color: var(--accent); color: #000; }
+  .vis-btn:disabled { opacity: .35; cursor: not-allowed; }
+
+  .annotated-overlay-bar {
+    width: 100%; display: flex; align-items: center; gap: 6px;
+    padding: 8px 0; flex-shrink: 0;
+  }
+  .annotated-overlay-bar .results-search-input { flex: 1; max-width: 220px; }
+  .result-status-bar {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; white-space: nowrap; margin-left: auto;
+  }
+
+  .result-status-bar .category-tag {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+  .result-status-bar .validation-pill {
+    font-size: 11px; padding: 2px 8px; border-radius: 10px;
+  }
+  .result-status-bar .validation-pill.valid { background: rgba(45,212,160,.15); color: rgba(45,212,160,1); }
+  .result-status-bar .validation-pill.invalid { background: rgba(247,111,111,.15); color: rgba(247,111,111,1); }
+  .result-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: var(--muted); text-align: center; }
+  .result-empty-icon { font-size: 38px; margin-bottom: 10px; opacity: .35; }
+
+  .validation-block { margin: 0 14px 14px; padding: 9px 12px; border-radius: 8px; border: 1px solid; }
+  .validation-block.valid   { border-color: rgba(45,212,160,.3); background: rgba(45,212,160,.06); }
+  .validation-block.invalid { border-color: rgba(247,111,111,.3); background: rgba(247,111,111,.06); }
+  .validation-status { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .validation-status.valid   { color: var(--green); }
+  .validation-status.invalid { color: var(--red); }
+  .validation-errors { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; }
+  .validation-err-item { font-size: 11px; color: var(--red); padding-left: 12px; position: relative; }
+  .validation-err-item::before { content: '•'; position: absolute; left: 2px; }
+
+  /* ── Журнал правок: «Изменения» под листами ── */
+  .changes-panel { grid-column: 1 / -1; grid-row: 3; border-top: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; }
+  .changes-header { display: flex; align-items: center; gap: 14px; padding: 8px 16px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; }
+  .changes-title { font-family: var(--mono); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+  .changes-title b { color: var(--text); }
+  .changes-acc { font-size: 12px; color: var(--muted); flex: 1; }
+  .changes-acc b { color: #4ade80; }
+  .changes-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+  .chg-chip { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--text); cursor: pointer; background: transparent; }
+  .chg-chip.off { opacity: .4; text-decoration: line-through; }
+  .chg-chip b { color: var(--muted); font-weight: 600; margin-left: 4px; }
+  .changes-body { max-height: 340px; overflow-y: auto; }
+  .changes-body.hidden, .changes-filters.hidden { display: none; }
+  .chg-row { display: grid; grid-template-columns: 210px 1fr; gap: 12px; padding: 7px 16px; border-bottom: 1px solid rgba(255,255,255,.05); cursor: pointer; font-size: 13px; }
+  .chg-row:hover { background: rgba(79,142,247,.08); }
+  .chg-row.restored { background: rgba(34,197,94,.12); }
+  .chg-row.restored:hover { background: rgba(34,197,94,.2); }
+  .chg-where { font-family: var(--mono); font-size: 11px; color: var(--muted); padding-top: 2px; }
+  .chg-before { color: #f87171; text-decoration: line-through; }
+  .chg-after { color: #4ade80; }
+  .chg-empty { color: var(--muted); font-style: italic; }
+  .chg-why { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .chg-why .rule { color: var(--text); opacity: .75; }
+
+  /* ── Log ── */
+  .log-panel { grid-column: 1 / -1; grid-row: 4; border-top: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; max-height: 150px; flex-shrink: 0; }
+  .log-header { display: flex; align-items: center; justify-content: space-between; padding: 7px 16px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; }
+  .log-title { font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .log-toggle { font-size: 10px; color: var(--muted); transition: transform .2s; }
+  .log-toggle.collapsed { transform: rotate(-90deg); }
+  .log-body { flex: 1; overflow-y: auto; padding: 6px 16px; font-family: var(--mono); font-size: 11px; color: var(--muted); line-height: 1.7; }
+  .log-body.hidden { display: none; }
+  .log-line { display: flex; gap: 8px; }
+  .log-line .ts { color: var(--border); flex-shrink: 0; }
+  .log-line.info .msg    { color: var(--muted); }
+  .log-line.success .msg { color: var(--green); }
+  .log-line.error .msg   { color: var(--red); }
+  .log-line.step .msg    { color: var(--accent); }
+
+  .actions-row { display: flex; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
+  .actions-row .btn { width: auto; flex: 1; padding: 7px 10px; font-size: 12px; }
+
+  /* ── Processing overlay ── */
+  .processing-overlay { display: none; position: absolute; inset: 0; background: rgba(15,17,23,.85); z-index: 10; align-items: center; justify-content: center; flex-direction: column; gap: 14px; }
+  .processing-overlay.active { display: flex; }
+  .spinner { width: 38px; height: 38px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .processing-text { font-family: var(--mono); font-size: 13px; color: var(--accent); }
+  .processing-step { font-size: 11px; color: var(--muted); }
+
+  /* ── Results search bar ── */
+  .results-search-bar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 14px; border-bottom: 1px solid var(--border);
+    background: var(--surface); flex-shrink: 0; position: sticky; top: 0; z-index: 5;
+  }
+  .results-search-input {
+    flex: 1; padding: 5px 10px;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 6px; color: var(--text);
+    font-family: var(--sans); font-size: 12px; outline: none;
+    transition: border-color .15s;
+  }
+  .results-search-input:focus { border-color: var(--accent); }
+  .results-search-input::placeholder { color: var(--muted); }
+  .results-search-count {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+    white-space: nowrap; min-width: 24px; text-align: right;
+  }
+  .results-search-clear {
+    background: none; border: none; color: var(--muted);
+    cursor: pointer; font-size: 14px; padding: 0 2px;
+    display: none; transition: color .15s;
+  }
+  .results-search-clear:hover { color: var(--red); }
+  .hl-all-btn {
+    background: none; border: 1px solid var(--border);
+    color: var(--muted); cursor: pointer; font-size: 14px;
+    padding: 3px 8px; border-radius: 6px; transition: all .15s;
+    white-space: nowrap; font-family: var(--sans);
+  }
+  .hl-all-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .hl-all-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(79,142,247,.12); }
+
+  /* Панели кнопок над листами («Оригинал», «Подсветка», «Фон справа»,
+     «Весь текст») закреплены под строкой над документом, как и она сама:
+     документ длинный, и при прокрутке кнопки остаются под рукой.
+     overflow: clip вместо hidden — hidden делает панель отдельной областью
+     прокрутки, и закрепление внутри неё не работает. */
+  .panel { overflow: clip; }
+  .preview-nav { position: sticky; top: 112px; z-index: 50; }
+
+  /* Переключатели: по виду сразу понятно, включено или нет — ползунок
+     слева или справа, цвет и надпись «вкл» / «выкл» */
+  .vis-btn.switch {
+    display: inline-flex; align-items: center; gap: 7px;
+    color: var(--muted); background: var(--card); font-family: var(--sans); font-weight: 500;
+  }
+  .vis-btn.switch::before {
+    content: ''; flex: 0 0 auto; width: 28px; height: 16px; border-radius: 8px;
+    background: #2a3045 radial-gradient(circle at 8px 8px, #8a93ad 5.5px, transparent 6px);
+    box-shadow: inset 0 0 0 1px #3d465f;
+  }
+  .vis-btn.switch::after {
+    content: 'выкл'; font-family: var(--mono); font-size: 9px; letter-spacing: .5px;
+    text-transform: uppercase; color: #6b7590;
+  }
+  .vis-btn.switch:hover { color: var(--text); border-color: #4a5570; }
+  .vis-btn.switch.active { background: rgba(79,142,247,.16); border-color: var(--accent); color: #fff; box-shadow: none; }
+  .vis-btn.switch.active::before {
+    background: var(--accent) radial-gradient(circle at 20px 8px, #fff 5.5px, transparent 6px);
+    box-shadow: none;
+  }
+  .vis-btn.switch.active::after { content: 'вкл'; color: #9cc0ff; }
+  .vis-btn.links-toggle.switch { padding: 7px 12px; font-size: 12px; font-weight: 600; }
+  .bar-toggles { flex: 0 0 auto; align-self: center; display: flex; flex-direction: column; gap: 6px; }
+  .bar-toggles .vis-btn { width: 100%; }
+  .bar-toggles .vis-btn.switch::after { margin-left: auto; }
+
+  /* Слои: меню с галочками поверх документа */
+  .layers-menu {
+    display: none; position: fixed; z-index: 200; min-width: 300px; padding: 8px;
+    background: var(--surface); border: 1px solid var(--accent); border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.55);
+  }
+  .layers-menu.open { display: block; }
+  .layer-row { display: grid; grid-template-columns: 18px 14px auto; column-gap: 8px; align-items: center;
+               padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .layer-row:hover { background: var(--card); }
+  .layer-row input { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
+  .layer-swatch { width: 14px; height: 14px; border-radius: 3px; }
+  .layer-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .layer-hint { grid-column: 3; font-size: 11px; color: var(--muted); }
+  .layer-empty { padding: 8px 10px; font-size: 12px; color: var(--muted); }
+  .layer-time { font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--muted); }
+  .layers-timing { margin-top: 6px; padding: 8px 10px 4px; border-top: 1px solid var(--border);
+                   font-size: 12px; color: var(--text); line-height: 1.6; }
+  .layers-timing-title { font-family: var(--mono); font-size: 10px; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+  .layers-timing .muted { color: var(--muted); font-size: 11px; }
+  .legend-time { margin-left: 4px; font-family: var(--mono); font-size: 10px; font-weight: 500; color: var(--muted); }
+  .parse-bar-actions .layers-btn { font-family: var(--mono); white-space: nowrap; }
+  /* Доля реально обработанного (result.processing): цвет — по проценту */
+  .proc-badge { font-family: var(--mono); white-space: nowrap; font-weight: 600; }
+  .proc-badge.good { color: #4ade80; border-color: rgba(74,222,128,.45); }
+  .proc-badge.mid  { color: #fbbf24; border-color: rgba(251,191,36,.45); }
+  .proc-badge.bad  { color: #f87171; border-color: rgba(248,113,113,.5); }
+  .proc-badge.on   { background: rgba(239,68,68,.16); }
+  /* Повреждения документа: список в меню «Слои» */
+  .damage-list { max-height: 220px; overflow-y: auto; margin-top: 4px; }
+  .damage-item { padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 11px; line-height: 1.35; }
+  .damage-item:hover { background: rgba(225,29,72,.14); }
+  .damage-item b { color: #fb7185; }
+  .damage-item .cells { color: var(--muted); }
+  .damage-hit { cursor: pointer; }
+  .layers-proc .row { display: flex; justify-content: space-between; gap: 12px; }
+  .layers-proc .row b { font-family: var(--mono); font-weight: 600; }
+  .truth-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .truth-actions .btn { width: auto; padding: 4px 10px; font-size: 11px; }
+  .truth-errors { max-height: 140px; overflow-y: auto; margin-top: 4px; font-size: 11px; color: var(--muted); }
+  .truth-errors div { padding: 1px 0; }
+
+  /* Легенда слоёв над листом: какие слои сейчас нарисованы и каким цветом.
+     Висит под закреплённой панелью листа и едет вместе с ней — не сдвигает
+     лист и не уезжает при прокрутке */
+  .layers-legend { display: none; position: absolute; top: 100%; left: 0; right: 0; z-index: 4; pointer-events: none; }
+  .layers-legend.visible { display: block; }
+  .layers-legend-inner { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0 0 16px;
+                         padding: 5px 9px; max-width: calc(100% - 32px); background: rgba(15,17,23,.88);
+                         border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+  .legend-title { font-family: var(--mono); font-size: 10px; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; }
+  .legend-swatch { width: 11px; height: 11px; border-radius: 2px; flex-shrink: 0; }
+  .legend-item.nodata { color: var(--muted); font-weight: 400; }
+  .legend-item.nodata .legend-swatch { opacity: .35; }
+
+  /* Закреплённый блок (щелчок по блоку или ссылка на блок) */
+  .block-pin { display: none; align-items: center; gap: 6px; }
+  .block-pin.visible { display: inline-flex; }
+  .block-pin-id {
+    font-family: var(--mono); font-size: 11px; color: #ffd27a;
+    background: var(--bg); border: 1px solid #8a6a2a; border-radius: 6px; padding: 4px 8px; white-space: nowrap;
+  }
+  .block-pin .btn { width: auto; padding: 5px 10px; font-size: 11px; }
+</style>
+</head>
+<body>
+
+
+<main>
+  <!-- Меню слоёв: снаружи строки над документом, иначе его обрежет -->
+  <div class="layers-menu" id="layersMenu" onclick="event.stopPropagation()"></div>
+  <!-- Просмотр ОДНОГО разбора: /view?id=<ID разбора> -->
+    <div class="workspace">
+
+      <!-- Middle: Preview -->
+      <!-- Результат по ссылке: ID разбора и ссылка, по которой его открывает кто угодно -->
+      <!-- Над документами: крупно текст блока под курсором (если на скане его
+           не разглядеть) и ID разбора со ссылкой на результат -->
+      <div class="parse-bar" id="parseBar">
+        <div class="bar-toggles">
+          <button class="vis-btn links-toggle switch" id="linksToggle" type="button"
+                  onclick="toggleLinkedValues()" aria-pressed="false"
+                  title="Включено: над документом текст вместе со связанными значениями. Выключено: только текст блока под курсором">Связанные значения</button>
+          <button class="vis-btn links-toggle switch" id="wordsToggle" type="button"
+                  onclick="toggleWordMode()" aria-pressed="false"
+                  title="Включено: наведение и щелчок внутри блока работают с отдельным словом, ссылка ведёт на слово. Выключено: блоки целиком">По словам</button>
+        </div>
+        <div class="focus-box" id="focusBox">
+          <div class="focus-context" id="focusContext"></div>
+          <div class="focus-text" id="focusText"><span class="focus-hint">Наведите на любой блок документа — здесь появится его текст</span></div>
+          <div class="focus-values" id="focusValues"></div>
+        </div>
+        <div class="parse-bar-side">
+          <div id="globalStatus" class="status-chip idle"><div class="status-dot"></div><span>Нет разбора</span></div>
+          <span class="parse-bar-id" id="parseBarId" title="ID разбора — выделите, чтобы скопировать"></span>
+          <div class="parse-bar-actions">
+            <span class="block-pin" id="blockPin">
+              <span class="block-pin-id" id="blockPinId" title="ID закреплённого блока"></span>
+              <button class="btn btn-secondary" id="blockLinkBtn" onclick="copyBlockLink()" title="Ссылка, по которой откроется этот разбор с выделенным блоком или словом. Отдельные слова — переключатель «По словам»">🔗 Ссылка на блок</button>
+              <button class="btn btn-secondary" onclick="unpinStep()" title="Снять выделение (Esc)">✕</button>
+            </span>
+            <button class="btn btn-secondary proc-badge" id="procBadge" style="display:none" onclick="toggleMissed()"></button>
+            <button class="btn btn-secondary proc-badge" id="accBadge" style="display:none" onclick="toggleTruthErrors()"></button>
+            <button class="btn btn-secondary proc-badge bad" id="dmgBadge" style="display:none" onclick="toggleDamage()"></button>
+            <input type="file" id="truthInput" accept=".json,application/json" style="display:none" onchange="uploadTruth(this.files[0])">
+            <button class="btn btn-secondary layers-btn" id="layersBtn" onclick="toggleLayersMenu(event)"
+                    title="Слои: части JSON разбора, которые можно показать поверх документа">Слои ▾</button>
+            <button class="btn btn-primary" onclick="copyParseLink()">⎘ Ссылка на результат</button>
+          </div>
+          <span id="parseBarFile" style="display:none"></span>
+        </div>
+      </div>
+
+      <div class="panel preview-panel" style="grid-row:2; position:relative;">
+        <div class="panel-header">
+          <span class="panel-title">Предпросмотр</span>
+          <span class="panel-badge" id="previewCounter">—</span>
+        </div>
+        <div class="preview-nav">
+          <div class="layers-legend" id="layersLegendLeft"></div>
+          <span class="nav-label" id="previewFileName">Нет файла</span>
+          <div class="nav-arrows">
+            <button class="nav-btn" id="prevPageBtn" onclick="navigatePage(-1)" disabled>‹</button>
+            <span class="nav-counter" id="previewPageCounter">—</span>
+            <button class="nav-btn" id="nextPageBtn" onclick="navigatePage(1)" disabled>›</button>
+            <button class="nav-btn" id="downloadPageBtn" onclick="downloadCurrentPage()" disabled title="Скачать изображение">⬇</button>
+            <button class="vis-btn switch active" id="btnToggleLeft" disabled aria-pressed="true"
+                    onclick="toggleLeftBg()" title="Показать/скрыть оригинал слева"
+                    style="flex:0 0 auto;width:auto;padding:5px 10px;">Оригинал</button>
+            <button class="vis-btn switch active" id="btnToggleLeftHighlight" disabled aria-pressed="true"
+                    onclick="toggleLeftHighlight()" title="Показать/скрыть подсветку блоков слева"
+                    style="flex:0 0 auto;width:auto;padding:5px 10px;">Подсветка</button>
+          </div>
+        </div>
+        <div class="preview-body" id="previewBody">
+          <!-- Без ID в адресе: просмотру нечего показывать — спрашиваем ID -->
+          <div class="preview-empty" id="previewEmpty">
+            <div class="preview-empty-icon">🖼</div>
+            <div style="font-size:13px" id="previewEmptyText">Разбор не выбран</div>
+            <div class="id-open" style="margin-top:14px;text-align:left">
+              <div class="id-open-title">Открыть результат по ID</div>
+              <div class="id-open-row">
+                <input class="search-input" type="text" id="openIdInput" placeholder="ID разбора или ссылка"
+                       onkeydown="if (event.key === 'Enter') openFromInput()">
+                <button class="btn btn-secondary" id="openIdBtn" onclick="openFromInput()">Открыть</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Image + highlight canvas + hit layer -->
+          <div class="preview-img-wrap" id="previewImgWrap">
+            <img id="previewImg" class="preview-img" src="" alt="Предпросмотр"
+                 onload="onPreviewImageLoad()">
+            <canvas id="highlightCanvas"></canvas>
+            <div id="ocrHitLayer"></div>
+          </div>
+
+          <div class="processing-overlay" id="processingOverlay">
+            <div class="spinner"></div>
+            <div class="processing-text">Обработка...</div>
+            <div class="processing-step" id="processingStep">Инициализация</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Results -->
+      <div class="panel results-panel" style="grid-row:2;">
+        <div class="panel-header">
+          <span class="panel-title">Результат анализа</span>
+          <span class="panel-badge" id="resultCounter">—</span>
+        </div>
+        <div class="preview-nav" id="resultNav" style="display:none">
+          <div class="layers-legend" id="layersLegendRight"></div>
+          <span class="nav-label" id="resultFileName">—</span>
+          <div class="nav-arrows">
+            <button class="nav-btn" id="prevResPageBtn" onclick="navigateResultPage(-1)" disabled>‹</button>
+            <span class="nav-counter" id="resultPageCounter">—</span>
+            <button class="nav-btn" id="nextResPageBtn" onclick="navigateResultPage(1)" disabled>›</button>
+            <button class="vis-btn switch active" id="btnToggleRight" aria-pressed="true"
+                    onclick="toggleRightBg()" title="Показать/скрыть белый фон справа"
+                    style="flex:0 0 auto;width:auto;padding:5px 10px;">Фон справа</button>
+            <button class="vis-btn switch active" id="btnToggleText" aria-pressed="true"
+                    onclick="toggleRightText()" title="Показать/скрыть весь текст на листе справа"
+                    style="flex:0 0 auto;width:auto;padding:5px 10px;">Весь текст</button>
+          </div>
+        </div>
+
+        <div class="results-body" id="resultsBody">
+          <div class="result-empty" id="resultEmpty">
+            <div class="result-empty-icon">📊</div>
+            <div style="font-size:13px">Здесь будет результат разбора</div>
+          </div>
+
+          <!-- Annotation sheet: white canvas same size as left image -->
+          <div class="annotation-wrap" id="annotationWrap">
+            <div class="annotation-sheet" id="annotationSheet"></div>
+            <canvas id="annotationCanvas"></canvas>
+            <div id="annoHitLayer"></div>
+          </div>
+
+          <!-- Status bar -->
+          <div class="annotated-overlay-bar" id="annotatedOverlayBar" style="display:none">
+            <input class="results-search-input" type="text" id="resultsSearchInput"
+                   placeholder="Поиск по полям..." oninput="searchResultFields(this.value)">
+            <span class="results-search-count" id="resultsSearchCount"></span>
+            <button class="results-search-clear" id="resultsSearchClear"
+                    onclick="clearResultSearch()" title="Очистить">✕</button>
+            <span class="result-status-bar" id="resultStatusBar"></span>
+          </div>
+
+        </div>
+        <div class="actions-row" id="actionsRow" style="display:none">
+          <button class="btn btn-secondary" onclick="exportJSON()">⬇ JSON</button>
+          <button class="btn btn-secondary" onclick="exportRawJSON()" title="Что распознал OCR, до обработки: слова с координатами, без полей и связей">⬇ Сырой JSON</button>
+          <button class="btn btn-secondary" onclick="copyResult()">⎘ Скопировать</button>
+        </div>
+      </div>
+
+      <!-- Журнал правок: что сервис исправил после распознавания (result.changes) -->
+      <div class="changes-panel" id="changesPanel" style="display:none">
+        <div class="changes-header" onclick="toggleChanges()">
+          <span class="changes-title">Изменения: <b id="changesCount">0</b></span>
+          <span class="changes-acc" id="changesAcc"></span>
+          <span class="log-toggle" id="changesToggle">▼</span>
+        </div>
+        <div class="changes-filters" id="changesFilters"></div>
+        <div class="changes-body" id="changesBody"></div>
+      </div>
+
+      <!-- Log -->
+      <div class="log-panel">
+        <div class="log-header" onclick="toggleLog()">
+          <span class="log-title">Лог обработки <span id="logCount" style="color:var(--border);font-weight:400">0 записей</span></span>
+          <span class="log-toggle" id="logToggle">▼</span>
+        </div>
+        <div class="log-body" id="logBody">
+          <div class="log-line info"><span class="ts">—</span><span class="msg">Журнал разбора появится, когда он откроется</span></div>
+        </div>
+      </div>
+
+    </div>
+
+</main>
+
+<div class="toast-container" id="toastContainer"></div>
+
+<script src="/static/common.js"></script>
+<script>
+// ════════════════════════════════════════════════
+// STATE
+// ════════════════════════════════════════════════
+const state = {
+  // Просмотр показывает ОДИН разбор: files[0] — его страницы, results[0] —
+  // его результат. Массивы оставлены, чтобы подсветка работала как раньше.
+  files: [],              // { name, pages:[{blob,rotation}], status, result, parseId }
+  currentFileIdx: 0,
+  currentPageIdx: 0,
+  results: [],            // { parse_id, filename, parsed_list, field_mappings, png_urls, logs, warnings, raw }
+  currentResFileIdx: 0,
+  currentResPageIdx: 0,
+  logCollapsed: false,
+
+  // Highlight state
+  // activeField: null | { fieldName, blocks }  — field hovered from result panel
+  // activeBlock: null | { fieldName }           — OCR block hovered from preview
+  activeField: null,
+  activeBlock: null,
+  // activeLink: null | { row, column } — ячейка таблицы под курсором (в таблице справа)
+  activeLink: null,
+  activeSegment: null,   // id блока под курсором (pages[].segments)
+  searchIds: [],         // блоки, совпавшие с поиском
+  relatedIds: [],        // значения наведённой подписи (строки или реквизита)
+
+  // OCR image scale info (needed to map OCR pixel coords → displayed image coords)
+  // Filled by onPreviewImageLoad()
+  imgNaturalW: 0,
+  imgNaturalH: 0,
+  imgDisplayW: 0,
+  imgDisplayH: 0,
+};
+
+// ════════════════════════════════════════════════
+// PREVIEW
+// ════════════════════════════════════════════════
+// Правая панель (результат) показывает ту же страницу, что открыта слева
+function syncResultToPreview() {
+  state.currentResFileIdx = state.currentFileIdx;
+  state.currentResPageIdx = state.currentPageIdx;
+  renderResult();
+}
+
+function showPreview() {
+  const empty = document.getElementById('previewEmpty');
+  const wrap  = document.getElementById('previewImgWrap');
+  const img   = document.getElementById('previewImg');
+
+  if (state.files.length === 0) {
+    empty.style.display = ''; wrap.classList.remove('visible');
+    document.getElementById('previewCounter').textContent = '—';
+    document.getElementById('previewPageCounter').textContent = '—';
+    document.getElementById('previewFileName').textContent = 'Нет файла';
+    return;
+  }
+  const f = state.files[state.currentFileIdx];
+  if (!f) return;
+  const page = f.pages[state.currentPageIdx];
+  if (!page) return;
+
+  empty.style.display = 'none'; wrap.classList.add('visible');
+  img.style.transform = `rotate(${page.rotation || 0}deg)`;
+  state.currentRenderScale = page.renderScale || 1.0;
+  img.src = page.blob;
+
+  const pi = state.currentPageIdx + 1,  pt = f.pages.length;
+  document.getElementById('previewCounter').textContent = `стр.${pi}/${pt}`;
+  document.getElementById('previewPageCounter').textContent = `стр.${pi}/${pt}`;
+  document.getElementById('previewFileName').textContent = f.name;
+
+  clearHighlights();
+  // Rebuild OCR hit zones if we have results for this file/page
+  rebuildOcrHitLayer();
+}
+
+// Called when the preview <img> finishes loading (natural size becomes known)
+function onPreviewImageLoad() {
+  const img = document.getElementById('previewImg');
+  requestAnimationFrame(() => {
+    // width:100% в CSS растягивает картинку на всю ширину панели даже если
+    // исходное разрешение меньше — для обычного скана это редкость (там и
+    // так не одна тысяча пикселей), но на всякий случай не даём апскейлить
+    // выше нативного размера, чтобы не размывало мелкий текст ещё сильнее.
+    if (img.naturalWidth) img.style.maxWidth = img.naturalWidth + 'px';
+    state.imgNaturalW = img.naturalWidth;
+    state.imgNaturalH = img.naturalHeight;
+    state.imgDisplayW = img.offsetWidth;
+    state.imgDisplayH = img.offsetHeight;
+    const canvas = document.getElementById('highlightCanvas');
+    canvas.width  = img.offsetWidth;
+    canvas.height = img.offsetHeight;
+    rebuildOcrHitLayer();
+    redrawCanvas();
+    // Перерисовываем правый аннотационный canvas с актуальными размерами
+    const mapping = getCurrentMapping();
+    if (mapping) drawAnnotationCanvas(mapping);
+  });
+}
+
+
+window.addEventListener('resize', () => {
+  const img = document.getElementById('previewImg');
+  if (!img.src || img.src === window.location.href) return;
+  state.imgDisplayW = img.offsetWidth;
+  state.imgDisplayH = img.offsetHeight;
+  const canvas = document.getElementById('highlightCanvas');
+  canvas.width  = img.offsetWidth;
+  canvas.height = img.offsetHeight;
+  redrawCanvas();
+});
+
+function navigatePage(dir) {
+  if (state.files.length === 0) return;
+  const f = state.files[state.currentFileIdx];
+  const newIdx = state.currentPageIdx + dir;
+  if (newIdx < 0 || newIdx >= f.pages.length) return;
+  state.currentPageIdx = newIdx; showPreview(); updateNavButtons(); clearHighlights();
+  // Правая панель едет за страницей предпросмотра; если записи для этой
+  // страницы нет, renderResult() сам прижмёт индекс к допустимому.
+  syncResultToPreview();
+}
+
+function downloadCurrentPage() {
+  const f = state.files[state.currentFileIdx];
+  if (!f) return;
+  const page = f.pages[state.currentPageIdx];
+  if (!page || !page.blob) return;
+
+  const a = document.createElement('a');
+  const pageNum = f.pages.length > 1 ? `_стр${state.currentPageIdx + 1}` : '';
+  const baseName = f.name.replace(/\.[^.]+$/, '');
+  a.download = `${baseName}${pageNum}.png`;
+
+  // Если blob — это URL с сервера (картинка страницы из сервиса разбора), качаем напрямую
+  // Если это data URL (blob:// или data:) — создаём ссылку
+  if (page.blob.startsWith('/') || page.blob.startsWith('http')) {
+    a.href = page.blob;
+  } else {
+    a.href = page.blob;
+  }
+
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function updateNavButtons() {
+  const f = state.files.length > 0 ? state.files[state.currentFileIdx] : null;
+  document.getElementById('prevPageBtn').disabled = state.currentPageIdx <= 0;
+  document.getElementById('nextPageBtn').disabled = !f || state.currentPageIdx >= f.pages.length - 1;
+  document.getElementById('downloadPageBtn').disabled = state.files.length === 0;
+}
+
+// ════════════════════════════════════════════════
+// HIGHLIGHT ENGINE
+// ════════════════════════════════════════════════
+
+// Field colours (consistent across both panels).
+// Раньше значения были довольно бледные (fill alpha .18-.25) — на белом листе
+// справа, без текстовой подписи поверх, такой блок реально выглядит как
+// "прозрачный квадратик", почти не видно. Подняли заливку и сделали обводку
+// полностью непрозрачной, чтобы блок был чётко виден и на белом фоне, и
+// поверх скана. currency сделан отдельным (бирюзовый, чуть темнее) от date,
+// чтобы не путался с ним при беглом взгляде без подписи.
+// Заливка поднята почти до сплошного цвета (alpha ~.88, было .62) — на
+// белом листе бледная полупрозрачная заливка сливалась с фоном и была
+// малозаметна ("не выделяется"). Теперь блок читается как чёткая цветная
+// плашка, а не лёгкий тон, и белый текст поверх неё контрастен без вопросов.
+const FIELD_COLORS = {
+  total:          { fill: 'rgba(59,130,246,0.88)',  stroke: 'rgba(37,99,235,1)',   label: 'Сумма' },
+  date:           { fill: 'rgba(16,185,129,0.88)',  stroke: 'rgba(5,150,105,1)',   label: 'Дата' },
+  company:        { fill: 'rgba(245,158,11,0.88)',  stroke: 'rgba(217,119,6,1)',   label: 'Компания' },
+  invoice_number: { fill: 'rgba(139,92,246,0.88)',  stroke: 'rgba(124,58,237,1)',  label: 'Номер счёта' },
+  vat:            { fill: 'rgba(239,68,68,0.88)',   stroke: 'rgba(220,38,38,1)',   label: 'НДС' },
+  currency:       { fill: 'rgba(6,182,212,0.88)',   stroke: 'rgba(8,145,178,1)',   label: 'Валюта' },
+};
+
+// Цвет для extra-полей (все одним цветом — розовый, чтобы не путать
+// с "компанией", которая раньше случайно была того же жёлтого оттенка)
+// Дополнительные поля (extra::*) раньше все красились в ОДИН малиновый цвет.
+// На плотном чеке таких полей полтора десятка — весь документ превращался в
+// сплошное малиновое месиво, где невозможно понять, где заканчивается одно
+// поле и начинается другое. Теперь цвет выбирается по имени поля из палитры:
+// у каждого поля он свой и, что важно, СТАБИЛЬНЫЙ — один и тот же слева, справа
+// и в списке найденных полей, и не меняется при перерисовке.
+const EXTRA_PALETTE = [
+  { fill: 'rgba(219,39,119,0.85)',  stroke: 'rgba(190,24,93,1)'  },
+  { fill: 'rgba(168,85,247,0.85)',  stroke: 'rgba(147,51,234,1)' },
+  { fill: 'rgba(20,184,166,0.85)',  stroke: 'rgba(13,148,136,1)' },
+  { fill: 'rgba(234,88,12,0.85)',   stroke: 'rgba(194,65,12,1)'  },
+  { fill: 'rgba(132,204,22,0.85)',  stroke: 'rgba(101,163,13,1)' },
+  { fill: 'rgba(56,189,248,0.85)',  stroke: 'rgba(2,132,199,1)'  },
+  { fill: 'rgba(244,63,94,0.85)',   stroke: 'rgba(225,29,72,1)'  },
+  { fill: 'rgba(250,204,21,0.85)',  stroke: 'rgba(202,138,4,1)'  },
+  { fill: 'rgba(129,140,248,0.85)', stroke: 'rgba(79,70,229,1)'  },
+  { fill: 'rgba(94,234,212,0.85)',  stroke: 'rgba(13,148,136,1)' },
+  { fill: 'rgba(251,146,60,0.85)',  stroke: 'rgba(234,88,12,1)'  },
+  { fill: 'rgba(192,132,252,0.85)', stroke: 'rgba(147,51,234,1)' },
+];
+function extraColorFor(key) {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  const c = EXTRA_PALETTE[h % EXTRA_PALETTE.length];
+  return { fill: c.fill, stroke: c.stroke, label: '' };
+}
+
+// Все блоки одного цвета: светло-голубая заливка, синяя рамка, тёмный
+// текст — на белом листе хорошо видно и блок, и текст в нём. Блок под
+// курсором — насыщенно-синий с белым текстом. Названия полей (FIELD_COLORS[].label)
+// по-прежнему используются в подписях.
+const BLOCK = {
+  fill:        '#dbeafe',
+  stroke:      '#3b82f6',
+  text:        '#0b1f44',
+  activeFill:  '#1d4ed8',
+  activeStroke:'#1e3a8a',
+  activeText:  '#ffffff',
+  leftStroke:  'rgba(37,99,235,0.55)',
+  leftActive:  'rgba(29,78,216,0.28)',
+};
+
+function getFieldColor(key) {
+  const label = key.startsWith('extra::') ? '' : ((FIELD_COLORS[key] || {}).label || key);
+  return { fill: BLOCK.fill, stroke: BLOCK.stroke, label };
+}
+
+// Scale OCR pixel coords → canvas coords
+// Теперь OCR работает на том же PNG что и превью — коэффициенты одинаковые
+function scaleBlock(block) {
+  const scaleX = state.imgDisplayW / state.imgNaturalW;
+  const scaleY = state.imgDisplayH / state.imgNaturalH;
+  return {
+    x: block.left   * scaleX,
+    y: block.top    * scaleY,
+    w: block.width  * scaleX,
+    h: block.height * scaleY,
+  };
+}
+
+// Путь скруглённого прямоугольника — общий и для заливки/обводки, и для
+// clip() при рисовании текста внутри (см. drawFieldChip).
+function roundedRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// Рисует рамку блока — форма одинаковая и слева, и справа, на тех же
+// координатах. filled=true — сплошная заливка (как на белом листе или
+// когда оригинал слева скрыт); filled=false — только цветной контур без
+// заливки: поверх оригинала со включённой подсветкой сплошная заливка
+// перекрывала настоящий текст документа и всё сливалось в нечитаемое
+// цветное пятно — просили оставить только обводку в этом режиме.
+// Принимает УЖЕ отмасштабированный (и, возможно, расширенный под текст —
+// см. widenBoxForValue) прямоугольник в координатах канваса.
+function drawBlockRectAt(ctx, scaled, fieldName, filled) {
+  const color = getFieldColor(fieldName);
+  ctx.strokeStyle = color.stroke;
+  ctx.lineWidth   = filled ? 2 : 2.5;
+  roundedRectPath(ctx, scaled.x, scaled.y, scaled.w, scaled.h, 3);
+  if (filled) {
+    ctx.fillStyle = color.fill;
+    ctx.fill();
+  }
+  ctx.stroke();
+}
+
+// Объединяет несколько соседних OCR-блоков (напр. слова "ООО" + "Ромашка"
+// одной строки) в один общий прямоугольник — форма, совместимая с
+// scaleBlock() (те же поля left/top/width/height), только уже в исходных
+// (нескейленных) координатах документа.
+function unionBox(blocks) {
+  const lefts   = blocks.map(b => b.left);
+  const tops    = blocks.map(b => b.top);
+  const rights  = blocks.map(b => b.left + b.width);
+  const bottoms = blocks.map(b => b.top + b.height);
+  const left = Math.min(...lefts), top = Math.min(...tops);
+  return { left, top, width: Math.max(...rights) - left, height: Math.max(...bottoms) - top };
+}
+
+// В реальных чеках одно и то же значение (дата, сумма, валюта) часто
+// встречается по всему документу НЕСКОЛЬКО раз в разных местах, а слова
+// одной и той же фразы ("ООО" + "Ромашка") Tesseract отдаёт отдельными
+// блоками. Группируем блоки поля по соседству (одна строка/рядом стоящие
+// строки — один кластер), чтобы потом нарисовать ОДИН объединённый
+// прямоугольник на каждое отдельное место, где значение реально
+// встречается, а не россыпь мелких смежных квадратиков.
+// Раньше блоки группировались по вертикальному ЗАЗОРУ (< 22 px). Но зазор
+// между соседними СТРОКАМИ текста как раз меньше этого порога, поэтому в один
+// кластер сваливались разные строки, и объединяющий прямоугольник накрывал всё
+// между ними — включая чужой текст. На плотном чеке это давало широкие
+// цветные кляксы, наезжающие на соседние поля.
+// Теперь группируем строго ПО СТРОКАМ: в один кластер попадают блоки, которые
+// реально перекрываются по вертикали (то есть стоят на одной строке), а фраза,
+// перенесённая на две строки, честно даёт две рамки — каждая по своей строке.
+function groupBlocksIntoClusters(blocks) {
+  const items = blocks.map(b => ({ block: b, s: scaleBlock(b) }))
+                      .sort((a, b) => (a.s.y - b.s.y) || (a.s.x - b.s.x));
+  const lines = [];
+  for (const item of items) {
+    const top = item.s.y, bottom = item.s.y + item.s.h;
+    let placed = false;
+    for (const line of lines) {
+      const lTop    = Math.min(...line.map(x => x.s.y));
+      const lBottom = Math.max(...line.map(x => x.s.y + x.s.h));
+      const overlap = Math.min(bottom, lBottom) - Math.max(top, lTop);
+      const shortest = Math.min(bottom - top, lBottom - lTop) || 1;
+      if (overlap > 0.4 * shortest) { line.push(item); placed = true; break; }
+    }
+    if (!placed) lines.push([item]);
+  }
+
+  // Внутри строки разрываем кластер там, где по горизонтали большой провал:
+  // два отдельных вхождения значения на одной строке — это два разных места,
+  // а не одна фраза, и одной рамкой через весь разрыв их накрывать нельзя.
+  const clusters = [];
+  lines.forEach(line => {
+    line.sort((a, b) => a.s.x - b.s.x);
+    const avgH = line.reduce((sum, x) => sum + x.s.h, 0) / line.length;
+    const gapLimit = Math.max(18, avgH * 2.5);
+    let current = [line[0]];
+    for (let i = 1; i < line.length; i++) {
+      const prev = current[current.length - 1];
+      const gap = line[i].s.x - (prev.s.x + prev.s.w);
+      if (gap > gapLimit) { clusters.push(current); current = [line[i]]; }
+      else current.push(line[i]);
+    }
+    clusters.push(current);
+  });
+
+  return clusters.map(cl => cl.map(x => x.block));
+}
+
+// Кэш кластеров на время одной перерисовки: считать один раз, использовать
+// и для базовой заливки, и для эмфазиса, и для hit-зон — чтобы координаты
+// НИГДЕ не разъезжались между разными местами кода.
+function getFieldClusterBoxes(mapping, fieldName) {
+  const blocks = mapping[fieldName];
+  if (!blocks || !blocks.length) return [];
+  return groupBlocksIntoClusters(blocks).map(unionBox);
+}
+
+// Комфортный минимальный размер шрифта, ниже которого предпочитаем
+// РАСШИРИТЬ рамку, а не сжимать текст дальше или обрезать его многоточием.
+const MIN_COMFORT_FONT = 11;
+
+// Отдельный 1×1 канвас только для measureText — не завязан на конкретный
+// видимый canvas (лево/право считаются отдельно, но должны сойтись на
+// одной и той же ширине).
+let _measureCtx = null;
+function getMeasureCtx() {
+  if (!_measureCtx) _measureCtx = document.createElement('canvas').getContext('2d');
+  return _measureCtx;
+}
+
+// Минимально комфортная высота чипа в display px. У изолированных чисел в
+// плотных таблицах (финансовая отчётность) Tesseract часто отдаёт очень
+// низкий bounding box — почти впритык к самим цифрам, без запаса на строку
+// целиком (в реальном отчёте пользователя высота была всего 13-14px ДО
+// масштабирования). Отмасштабированная высота могла оказаться меньше
+// порога в fitTextInBox (availH < 9) — тогда чип рисовался вообще БЕЗ
+// текста, пустым цветным пятном.
+const MIN_BOX_HEIGHT = 18;
+// Минимальная ШИРИНА плашки. Одинокая цифра в графе ("6" в строке «Запасы»)
+// обводится рамкой шириной с сам символ; формально значение в неё влезает,
+// но после внутренних отступов на текст остаётся пара пикселей, и вместо
+// цифры рисовался пустой цветной квадратик. Раньше это не вылезало только
+// потому, что OCR отдавал для таких ячеек рамку во всю ширину графы.
+const MIN_BOX_WIDTH = 34;
+
+// Горизонтальный отступ текста внутри чипа — общий для замера и отрисовки.
+const CHIP_PAD_X = 5;
+
+// Нормализация для сравнения текста блоков со значением — та же логика, что и
+// в normalize_for_search на бэкенде: оставляем только буквы и цифры.
+function normForCompare(s) {
+  return String(s == null ? '' : s)
+    .toLowerCase()
+    .split(/\s+/)
+    .map(canonNumberToken)
+    .join(' ')
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+// "258.00" -> "258", "1.20" -> "1.2", "18.20" -> "18.2".
+// Та же логика, что и _canon_number_token в web_server.py: валидаторы в
+// llm_agent.py дописывают денежным значениям два знака после запятой, а в
+// документе одна и та же сумма может быть напечатана как "258.00", "258" и
+// "258.0". Без приведения к общему виду фронтенд считал такие места РАЗНЫМИ
+// значениями и рисовал там пустые рамки без подписи.
+// Обрезаем только хвостовые нули дробной части и только у токена, который
+// целиком является числом, — дату "07.02.2022" трогать нельзя.
+function canonNumberToken(token) {
+  const m = /^(\d+)[.,](\d+)$/.exec(token);
+  if (!m) return token;
+  const frac = m[2].replace(/0+$/, '');
+  return m[1] + (frac ? '.' + frac : '');
+}
+// Насколько максимум рамке позволено вырасти вширь сверх исходного блока.
+const MAX_BOX_GROW = 220;
+
+// Раскладка ВСЕХ рамок за один проход.
+//
+// Считать её пришлось целиком, а не по одному полю: рамка иногда должна быть
+// шире исходного OCR-блока (значение "726.00 RUB" мы показываем целиком, а в
+// документе рядом с числом валюты нет), и раньше каждая рамка расширялась
+// сама по себе, ничего не зная о соседях. На плотном чеке они из-за этого
+// наезжали друг на друга. Плюс расширение было СИММЕТРИЧНЫМ — рамка расползалась
+// в обе стороны и съезжала с настоящего текста.
+//
+// Теперь: ширина растёт ТОЛЬКО ВПРАВО (левый край остаётся на настоящем начале
+// текста, поэтому рамка не съезжает) и только до ближайшего соседа справа на той
+// же высоте. Высота слишком низких блоков подрастает до читаемой, но тоже не
+// дальше соседей сверху/снизу. Левый край рамки никогда не двигается, поэтому
+// порядок обработки не важен — соседи считаются по ИСХОДНЫМ координатам.
+function computeFieldLayout(mapping, parsed) {
+  const items = [];
+  Object.keys(mapping || {}).forEach(fieldName => {
+    // Сравниваем с СЫРЫМ значением (как искал бэкенд), а пишем в рамке текст
+    // чипа — это разные вещи, см. getFieldRawValue / getChipText.
+    const rawValue = getFieldRawValue(fieldName, parsed);
+    const normValue = normForCompare(rawValue);
+    const composed = getChipText(fieldName, parsed);
+    const blocks = mapping[fieldName];
+    if (!blocks || !blocks.length) return;
+
+    const clusters = groupBlocksIntoClusters(blocks);
+    const fieldItems = clusters.map(cl => {
+      const s = scaleBlock(unionBox(cl));
+      // Кластер содержит значение ЦЕЛИКОМ или это только его кусок?
+      // Фраза, перенесённая на две строки, даёт два куска — и писать в каждом
+      // полное значение бессмысленно (одно и то же дважды, да ещё и рамки ради
+      // этого растягиваются). А вот значение, которое реально встречается в
+      // документе в нескольких местах, даёт несколько ПОЛНЫХ вхождений — там
+      // подпись нужна в каждом.
+      // join(' ') — через ПРОБЕЛ: тексты блоков должны остаться отдельными
+      // токенами, иначе "258.00" + "BYN" склеится в "258.00byn", это уже не
+      // число, и приведение к общему виду (canonNumberToken) не сработает.
+      const printed = cl.map(b => b.text || '').join(' ').replace(/\s+/g, ' ').trim();
+      const clusterText = normForCompare(printed);
+      // Кластер считаем полным вхождением, если он содержит значение целиком
+      // либо покрывает почти всё значение (мелкие расхождения OCR не должны
+      // превращать нормальное вхождение в немую рамку без подписи).
+      const covers = !!normValue && (
+        clusterText.includes(normValue) ||
+        (normValue.includes(clusterText) && clusterText.length >= 0.8 * normValue.length)
+      );
+      // Если в этом месте напечатано РОВНО то же значение (с точностью до
+      // приведения чисел), пишем в рамке именно печатный вид: у суммы "258.00"
+      // блок в документе — это "258", и канонический вид в узкую рамку просто
+      // не влезал бы, обрезаясь в "25…". Там же, где печатный вид не совпадает
+      // со значением (в мэппинг попал лишь фрагмент — например, от даты
+      // "01.03.2026" только год), пишем значение целиком.
+      const exact = !!normValue && clusterText === normValue;
+      const value = (exact && printed) ? printed : composed;
+      return {
+        fieldName, value, covers,
+        x: s.x, y: s.y, w: s.w, h: s.h,      // итоговые
+        x0: s.x, y0: s.y, w0: s.w, h0: s.h,  // исходные (для расчёта соседей)
+      };
+    });
+
+    // Ни один кусок не содержит значение целиком (перенос строки или в мэппинг
+    // попал лишь фрагмент значения) — подписываем самый широкий кусок.
+    if (fieldItems.length && !fieldItems.some(it => it.covers)) {
+      let widest = fieldItems[0];
+      fieldItems.forEach(it => { if (it.w0 > widest.w0) widest = it; });
+      widest.covers = true;
+    }
+    items.push(...fieldItems);
+  });
+  if (!items.length) return {};
+
+  const ctx = getMeasureCtx();
+  ctx.font = chipFont(MIN_COMFORT_FONT);
+  const canvasW = state.imgDisplayW || 0;
+
+  // Высота: очень низкие блоки (изолированные числа в плотных таблицах)
+  // подрастают до читаемой высоты — но не залезая на соседей по вертикали.
+  items.forEach(it => {
+    if (it.h0 >= MIN_BOX_HEIGHT) return;
+    const want = (MIN_BOX_HEIGHT - it.h0) / 2;
+    let up = want, down = want;
+    items.forEach(o => {
+      if (o === it) return;
+      const hOverlap = Math.min(it.x0 + it.w0, o.x0 + o.w0) - Math.max(it.x0, o.x0);
+      if (hOverlap <= 0) return;
+      if (o.y0 + o.h0 <= it.y0)      up   = Math.min(up,   Math.max(0, it.y0 - (o.y0 + o.h0) - 1));
+      else if (o.y0 >= it.y0 + it.h0) down = Math.min(down, Math.max(0, o.y0 - (it.y0 + it.h0) - 1));
+    });
+    it.y = Math.max(0, it.y0 - up);
+    it.h = it.h0 + up + down;
+  });
+
+  // Ширина: растём вправо ровно настолько, насколько нужно значению.
+  // Куски, в которых подпись не пишется, не расширяем вовсе — они должны
+  // просто обводить свой текст.
+  items.forEach(it => {
+    if (!it.value || !it.covers) return;
+    const needW = Math.max(MIN_BOX_WIDTH,
+                           ctx.measureText(String(it.value)).width + CHIP_PAD_X * 2);
+    if (needW <= it.w0) return;
+    let limit = it.x0 + Math.min(needW, it.w0 + MAX_BOX_GROW);
+    if (canvasW) limit = Math.min(limit, canvasW - 2);
+    items.forEach(o => {
+      if (o === it) return;
+      const vOverlap = Math.min(it.y + it.h, o.y + o.h) - Math.max(it.y, o.y);
+      if (vOverlap <= 0) return;            // сосед на другой строке — не мешает
+      if (o.x0 <= it.x0 + it.w0) return;    // сосед не справа
+      limit = Math.min(limit, o.x0 - 3);    // упираемся, оставляя щель
+    });
+    it.w = Math.max(it.w0, limit - it.x0);
+
+    // Вправо упёрлись (край листа или соседнее поле), а места всё равно мало —
+    // добираем ВЛЕВО. Числа в графе прижаты к правому краю, слева внутри той
+    // же ячейки обычно пусто, так что расти туда безопаснее всего.
+    if (it.w < needW) {
+      let влево = needW - it.w;
+      let край = Math.max(0, it.x0 - влево);
+      items.forEach(o => {
+        if (o === it) return;
+        const vOverlap = Math.min(it.y + it.h, o.y + o.h) - Math.max(it.y, o.y);
+        if (vOverlap <= 0) return;
+        if (o.x0 + o.w0 >= it.x0) return;   // сосед не слева
+        край = Math.max(край, o.x0 + o.w0 + 3);
+      });
+      it.w += it.x0 - край;
+      it.x = край;
+    }
+  });
+
+  const byField = {};
+  items.forEach(it => {
+    if (!byField[it.fieldName]) byField[it.fieldName] = [];
+    byField[it.fieldName].push({
+      x: it.x, y: it.y, w: it.w, h: it.h,
+      showText: it.covers,
+      text: it.value,   // текст чипа считается в раскладке — единая точка правды
+    });
+  });
+  return byField;
+}
+
+// Раскладка считается один раз на (маппинг + значения + размер картинки) и
+// переиспользуется: её просят и отрисовка, и ободок при наведении, и hit-зоны.
+let _layoutCache = null;
+function getFieldLayout(mapping, parsed) {
+  if (_layoutCache &&
+      _layoutCache.mapping === mapping && _layoutCache.parsed === parsed &&
+      _layoutCache.dw === state.imgDisplayW && _layoutCache.dh === state.imgDisplayH &&
+      _layoutCache.nw === state.imgNaturalW && _layoutCache.nh === state.imgNaturalH) {
+    return _layoutCache.byField;
+  }
+  const byField = computeFieldLayout(mapping, parsed);
+  _layoutCache = {
+    mapping, parsed, byField,
+    dw: state.imgDisplayW, dh: state.imgDisplayH,
+    nw: state.imgNaturalW, nh: state.imgNaturalH,
+  };
+  return byField;
+}
+
+// Единая точка правды для "где на канвасе находится поле" — уже в
+// отображаемых координатах и уже с учётом раскладки. ВСЕ три места, которым
+// нужны координаты поля — сама заливка/чип, белый ободок-акцент при наведении
+// и невидимая hit-зона — берут прямоугольники именно отсюда, а не считают
+// каждое своё. Иначе то, что видно, и то, что реагирует на курсор, могли бы
+// разойтись между собой.
+function getFieldDisplayBoxes(mapping, fieldName, parsed) {
+  if (!mapping) return [];
+  return getFieldLayout(mapping, parsed)[fieldName] || [];
+}
+
+// Шрифт подписи внутри блока — жирный и покрупнее (было до 12px обычным
+// начертанием — жаловались, что еле видно). Вынесен в одну функцию, чтобы
+// fitTextInBox (замер) и drawFieldChip (отрисовка) ВСЕГДА считали одним и
+// тем же шрифтом — иначе обрезка по ширине могла бы разъехаться с реальной
+// шириной отрисованного текста.
+function chipFont(size) {
+  return `700 ${size}px IBM Plex Mono, monospace`;
+}
+
+// Подбирает максимальный размер шрифта, при котором текст помещается в
+// доступную ширину/высоту, и обрезает многоточием, если не помещается даже
+// на минимальном размере. Возвращает null, если блок совсем крохотный —
+// тогда просто оставляем цветной квадратик без текста (само значение всегда
+// доступно в списке справа и в подсказке при наведении).
+function fitTextInBox(ctx, text, availW, availH) {
+  if (!text || availW < 10 || availH < 9) return null;
+  const minFont = 8;
+  const maxFont = Math.max(minFont, Math.min(Math.floor(availH * 0.74), 17));
+  for (let fontSize = maxFont; fontSize >= minFont; fontSize--) {
+    ctx.font = chipFont(fontSize);
+    if (ctx.measureText(text).width <= availW) return { fontSize, text };
+  }
+  ctx.font = chipFont(minFont);
+  let t = text;
+  while (t.length > 0) {
+    const candidate = t.length < text.length ? t + '…' : t;
+    if (ctx.measureText(candidate).width <= availW) return { fontSize: minFont, text: candidate };
+    t = t.slice(0, -1);
+  }
+  return null;
+}
+
+// Рисует ОДИН прямоугольник (объединённый по кластеру) + значение поля
+// ПРЯМО ВНУТРИ него — так, как в итоге попросил ментор/пользователь: текст
+// должен быть в самой цветной рамке, а не отдельной подписью сверху. Текст
+// обрезается по границе блока (clip), поэтому никогда не вылезает за его
+// пределы и не может наехать на подпись соседнего поля — в отличие от
+// прежнего варианта с плавающими подписями это в принципе не может
+// "закосячиться" при коллизиях, потому что подписи просто нет вне блока.
+//
+// solid=false рисует ТОЛЬКО цветной контур, без заливки и без текста —
+// нужно для левой панели, когда поверх виден оригинал: сплошная заливка
+// перекрывала настоящий текст документа, а свой текст поверх него только
+// путал (два почти одинаковых текста в одном месте) — получалось нечитаемое
+// цветное пятно. Когда оригинал скрыт (или это правый белый лист, где
+// оригинала никогда и не было), рисуем полноценный "чип": заливка + текст
+// внутри рамки, который как раз и заменяет собой документ.
+// box — уже отмасштабированный и расширенный под текст прямоугольник
+// (см. getFieldDisplayBoxes), а не сырой OCR-блок в координатах документа.
+function drawFieldChip(ctx, scaled, fieldName, value, solid) {
+  drawBlockRectAt(ctx, scaled, fieldName, solid);
+  // scaled.showText === false — это кусок значения, перенесённого на другую
+  // строку: подпись пишется только в одном (основном) куске, чтобы не
+  // дублировать одно и то же значение несколько раз подряд.
+  if (!solid || !value || scaled.showText === false) return;
+
+  const padX = CHIP_PAD_X;
+  ctx.save();
+  roundedRectPath(ctx, scaled.x, scaled.y, scaled.w, scaled.h, 3);
+  ctx.clip();
+  const fit = fitTextInBox(ctx, value, scaled.w - padX * 2, scaled.h);
+  if (fit) {
+    ctx.font = chipFont(fit.fontSize);
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,.65)';
+    ctx.shadowBlur = 3;
+    ctx.fillText(fit.text, scaled.x + padX, scaled.y + scaled.h / 2 + 1);
+  }
+  ctx.restore();
+}
+
+// Достаёт реальное РАСПОЗНАННОЕ ЗНАЧЕНИЕ поля (не название поля!) —
+// именно его не хватало на канвасе: раньше рисовалась только подпись
+// "Компания"/"Дата" и т.п., а самого значения ("ООО Ромашка", "07.02.2022")
+// нигде не было видно — квадратики выглядели пустыми.
+// СЫРОЕ значение поля — ровно в том виде, в каком его искал бэкенд, без
+// дописанной валюты. Именно с ним надо сравнивать текст OCR-блоков: бэкенд
+// для суммы ищет "258.00", а в блоке лежит "258" — код валюты стоит отдельным
+// блоком рядом. Сравнение с отображаемым "258.00 BYN" не совпадало никогда,
+// и рамка считалась неполным вхождением, из-за чего оставалась без подписи.
+function getFieldRawValue(fieldName, parsed) {
+  if (!parsed) return '';
+  if (fieldName.startsWith('extra::')) {
+    const key = fieldName.replace('extra::', '');
+    const v = parsed.extra_fields && parsed.extra_fields[key];
+    return (v === undefined || v === null || v === '') ? '' : String(v);
+  }
+  const v = parsed[fieldName];
+  return (v === undefined || v === null || v === '') ? '' : String(v);
+}
+
+// Текст, который пишется ВНУТРИ рамки на холсте.
+//
+// Валюту сюда НЕ дописываем. Правый лист — это реконструкция документа: в
+// рамке должно стоять ровно то, что напечатано в этом месте. Раньше к сумме
+// добавлялся код валюты, если его не было в документе отдельным блоком, и на
+// отчёте, где напечатано просто "726", чип показывал "726.00 RUB" — значение,
+// которого в документе нет. Полное значение с валютой всегда доступно в списке
+// найденных полей справа (см. getFieldValue).
+function getChipText(fieldName, parsed) {
+  return getFieldRawValue(fieldName, parsed);
+}
+
+function getFieldValue(fieldName, parsed) {
+  if (!parsed) return '';
+  if (fieldName.startsWith('extra::')) {
+    const key = fieldName.replace('extra::', '');
+    const v = parsed.extra_fields && parsed.extra_fields[key];
+    return (v === undefined || v === null || v === '') ? '' : String(v);
+  }
+  const v = parsed[fieldName];
+  if (v === undefined || v === null || v === '') return '';
+  if (fieldName === 'total' && parsed.currency) return `${v} ${parsed.currency}`;
+  return String(v);
+}
+
+// Рисует ВСЕ найденные поля: один объединённый прямоугольник на каждое
+// отдельное место, где значение реально встречается в документе (см.
+// getFieldClusterBoxes). Используется и слева (highlightCanvas), и справа
+// (annotationCanvas) одной и той же функцией — форма и координаты
+// совпадают 1-в-1, как просил ментор; solid решает, сплошная ли заливка +
+// текст внутри рамки (см. drawFieldChip), или только контур — слева это
+// зависит от видимости оригинала (виден оригинал → только контур, чтобы не
+// перекрывать настоящий текст документа), справа заливка+текст всегда.
+function drawBaseBlocks(ctx, mapping, parsed, solid) {
+  Object.keys(mapping).forEach(fieldName => {
+    getFieldDisplayBoxes(mapping, fieldName, parsed).forEach(scaled =>
+      drawFieldChip(ctx, scaled, fieldName, scaled.text, solid));
+  });
+}
+
+// Доп. акцент поверх базы — белая обводка с свечением, когда поле активно
+// (наведение на "кирпичик" справа, на OCR-блок слева, или совпадение поиска).
+// Обводится тот же (уже расширенный под текст) прямоугольник, что и в
+// drawBaseBlocks — иначе рамка эмфазиса не совпадала бы с уже нарисованным
+// цветным блоком.
+function drawEmphasis(ctx, mapping, fieldName, parsed) {
+  const color = getFieldColor(fieldName);
+  getFieldDisplayBoxes(mapping, fieldName, parsed).forEach(scaled => {
+    ctx.save();
+    ctx.shadowColor = color.stroke;
+    ctx.shadowBlur  = 10;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth   = 3;
+    ctx.strokeRect(scaled.x - 1, scaled.y - 1, scaled.w + 2, scaled.h + 2);
+    ctx.restore();
+  });
+}
+
+// Какое поле сейчас подсвечено (наведение на строку в списке справа ИЛИ на
+// сам блок слева) — общая логика для обоих канвасов, чтобы состояние
+// подсветки всегда было одинаковым и слева, и справа.
+function getActiveFieldName() {
+  if (state.activeField) return state.activeField.fieldName;
+  if (state.activeBlock) return state.activeBlock.fieldName;
+  return null;
+}
+
+function redrawCanvas() {
+  const canvas = document.getElementById('highlightCanvas');
+  const ctx    = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // Слои (кнопка «Слои») рисуются поверх всего остального — при любом выходе ниже
+  try {
+
+  // Подсветка слева выключена пользователем — оставляем канвас пустым,
+  // независимо от того, что там есть в маппинге
+  if (!_leftHighlightVisible) return;
+
+  // Только маппинг ОТКРЫТОГО СЛЕВА файла/страницы (см. getPreviewMapping) —
+  // иначе на новом, ещё не обработанном документе оставались блоки от
+  // предыдущего.
+  const mapping = getPreviewMapping();
+  const pageData = getPreviewPageData();
+  drawTableLink(ctx, pageData, getActiveLink(getPreviewLinks()));
+  if (hasSegments(pageData)) {
+    // Поверх скана — рамки; с текстом, только когда оригинал скрыт
+    drawSegmentsLayer(ctx, pageData, getPreviewLinks(), !_leftBgVisible, 'left');
+    return;
+  }
+  if (!mapping || Object.keys(mapping).length === 0) return;
+
+  // База: все найденные блоки, всегда видны — так же, как на белом листе справа.
+  // Текст внутри рамки рисуем ТОЛЬКО когда оригинал скрыт (_leftBgVisible
+  // === false) — поверх настоящего скана свой текст только мешает читать
+  // документ; в этом случае остаются просто цветные рамки без подписи.
+  const parsed = getPreviewParsed();
+  drawBaseBlocks(ctx, mapping, parsed, !_leftBgVisible);
+
+  // Акцент при наведении на конкретное поле
+  const fieldName = getActiveFieldName();
+  if (fieldName) drawEmphasis(ctx, mapping, fieldName, parsed);
+  } finally {
+    drawLayers(ctx, getPreviewPageData(), getPreviewMapping(), 'left');
+  }
+}
+
+function clearHighlights() {
+  state.activeField = null; state.activeBlock = null;
+  state.activeLink = null; state.activeSegment = null; state.relatedIds = [];
+  // Возвращаемся к базовому состоянию (все блоки), а не к пустому канвасу —
+  // блоки должны быть видны слева всегда, как и справа
+  redrawCanvas();
+  redrawAnnotation();
+}
+
+function getCurrentMapping() {
+  const res = state.results[state.currentResFileIdx];
+  if (!res || !res.field_mappings) return null;
+  return res.field_mappings[state.currentResPageIdx] || null;
+}
+
+// Распарсенная запись (значения полей), соответствующая текущему
+// field_mappings — нужна, чтобы подписать блоки реальными значениями,
+// а не только названиями полей.
+function getCurrentParsed() {
+  const res = state.results[state.currentResFileIdx];
+  if (!res || !res.parsed_list) return null;
+  return res.parsed_list[state.currentResPageIdx] || null;
+}
+
+function getResultForFileIdx(fileIdx) {
+  return state.results[fileIdx] || null;
+}
+
+// Маппинг/значения ИМЕННО ТОГО файла и страницы, которые сейчас открыты в
+// предпросмотре слева. Левый канвас раньше брал их через getCurrentMapping(),
+// то есть по индексу выбранного РЕЗУЛЬТАТА справа — а он может указывать на
+// совсем другой файл. Самый заметный случай: загрузили новый файл (предпросмотр
+// сразу прыгает на него), но ещё не нажали "Запустить анализ" — результата у
+// него нет, и поверх нового документа продолжали рисоваться блоки предыдущего
+// файла, да ещё и в его координатах. Теперь для левой стороны действует
+// простое правило: нет результата именно у этого файла/страницы — нет и
+// подсветки.
+function getPreviewMapping() {
+  const res = getResultForFileIdx(state.currentFileIdx);
+  if (!res || !res.field_mappings) return null;
+  return res.field_mappings[state.currentPageIdx] || null;
+}
+
+function getPreviewParsed() {
+  const res = getResultForFileIdx(state.currentFileIdx);
+  if (!res || !res.parsed_list) return null;
+  return res.parsed_list[state.currentPageIdx] || null;
+}
+
+// Перерисовать правый (белый лист) canvas с текущим mapping — используется
+// вместе с redrawCanvas() при наведении, чтобы акцент вспыхивал СРАЗУ на
+// обеих сторонах одинаково, а не только слева.
+function redrawAnnotation() {
+  const mapping = getCurrentMapping();
+  if (mapping) drawAnnotationCanvas(mapping);
+}
+
+// ── Hover from OCR hit zone → highlight result field ───────────
+function onOcrBlockEnter(fieldName) {
+  state.activeBlock = { fieldName };
+  state.activeField = null;
+  redrawCanvas();
+  redrawAnnotation();
+}
+
+function onOcrBlockLeave() {
+  state.activeBlock = null;
+  redrawCanvas();
+  redrawAnnotation();
+}
+
+// Строит невидимые hit-зоны поверх каждого найденного блока — и слева
+// (#ocrHitLayer, поверх скана), и справа (#annoHitLayer, поверх белого
+// листа) одной и той же функцией по тем же координатам, чтобы навести
+// можно было на любую сторону и получить одинаковый эффект подсветки.
+function rebuildOcrHitLayer() {
+  const leftLayer  = document.getElementById('ocrHitLayer');
+  const rightLayer = document.getElementById('annoHitLayer');
+  leftLayer.innerHTML = '';
+  rightLayer.innerHTML = '';
+
+  // Recompute display size (image may have just loaded)
+  const img = document.getElementById('previewImg');
+  if (!img.complete || !img.naturalWidth) return;
+  state.imgNaturalW = img.naturalWidth;
+  state.imgNaturalH = img.naturalHeight;
+  state.imgDisplayW = img.offsetWidth;
+  state.imgDisplayH = img.offsetHeight;
+
+  // Каждая сторона получает зоны от СВОЕГО источника: слева — маппинг
+  // открытого в предпросмотре файла (его может не быть вовсе, если файл
+  // ещё не обрабатывали — тогда слева просто нет зон), справа — маппинг
+  // выбранного результата. Обычно это одно и то же (панели синхронны), но
+  // если они разойдутся, зоны наведения не должны оказаться от чужого
+  // документа — как это было с самими блоками.
+  const sides = [
+    { layer: leftLayer,  mapping: getPreviewMapping(), parsed: getPreviewParsed(), pd: getPreviewPageData(), side: 'left' },
+    { layer: rightLayer, mapping: getCurrentMapping(), parsed: getCurrentParsed(), pd: getCurrentPageData(), side: 'right' },
+  ];
+
+  // Есть блоки всего текста — зоны наведения по ним: каждый блок откликается
+  sides.forEach(side => {
+    if (!hasSegments(side.pd)) return;
+    visibleSegments(side.pd, side.side).forEach(seg => {
+      const s = scaleBlock(bboxToBlock(seg.bbox));
+      const div = document.createElement('div');
+      div.className = 'ocr-hit';
+      div.style.left   = (s.x - 1) + 'px';
+      div.style.top    = (s.y - 1) + 'px';
+      div.style.width  = (s.w + 2) + 'px';
+      div.style.height = (s.h + 2) + 'px';
+      div.dataset.seg = seg.id;
+      // «По словам»: в блоке подсвечивается слово под курсором, щелчок — закрепить слово
+      div.addEventListener('mouseenter', e => state.wordMode ? onWordHover(side.pd, seg, e) : onSegmentEnter(side.side, seg.id));
+      div.addEventListener('mousemove', e => { if (state.wordMode) onWordHover(side.pd, seg, e); });
+      div.addEventListener('mouseleave', () => state.wordMode ? onWordLeave() : onSegmentLeave());
+      div.addEventListener('click', e => {
+        if (!state.wordMode) { togglePinSegment(side.pd, seg.id); return; }
+        const w = wordAt(side.pd, seg, e);
+        if (w) togglePinWord(side.pd, w);
+      });
+      side.layer.appendChild(div);
+    });
+    side.mapping = null;          // по полям зоны уже не нужны
+  });
+
+  // Зоны наведения строим по тем же (уже расширенным под текст) прямоуголь-
+  // никам, что и сама отрисовка (getFieldDisplayBoxes) — иначе hit-зона
+  // могла бы не покрывать весь видимый цветной блок (напр. промежуток между
+  // "ООО" и "Ромашка", слитыми в один чип, или чип, расширенный под текст
+  // значения шире исходного OCR-блока), и наведение в этом месте не
+  // сработало бы.
+  sides.forEach(({ layer, mapping, parsed }) => {
+    if (!mapping) return;
+    Object.keys(mapping).forEach(fieldName => {
+      const fc = getFieldColor(fieldName);
+      const title = fc.label || (fieldName.startsWith('extra::') ? fieldName.replace('extra::', '') : fieldName);
+      getFieldDisplayBoxes(mapping, fieldName, parsed).forEach(scaled => {
+        const div = document.createElement('div');
+        div.className = 'ocr-hit';
+        div.style.left   = scaled.x + 'px';
+        div.style.top    = scaled.y + 'px';
+        div.style.width  = scaled.w + 'px';
+        div.style.height = scaled.h + 'px';
+        div.title = title;
+        div.addEventListener('mouseenter', () => onOcrBlockEnter(fieldName));
+        div.addEventListener('mouseleave', () => onOcrBlockLeave());
+        layer.appendChild(div);
+      });
+    });
+  });
+  addDamageHits(sides);
+}
+
+// ════════════════════════════════════════════════
+// ОТКРЫТИЕ РАЗБОРА ПО ID
+// Просмотр сам ничего не распознаёт: по ID из адреса забирает у сервиса
+// разбора готовый результат (common.js: waitForParse) и показывает его.
+// ════════════════════════════════════════════════
+
+// Откуда брать разбор.
+//   false — у сервиса разбора по API (обычная работа, /view?id=<ID>);
+//   true  — из файлов в той же папке, что и страница: <ID>.json — результат,
+//           pages/<ID>/page-<n>.jpg — картинки страниц, raw/<ID>.json — сырой
+//           JSON. Так просмотр работает без сервиса, например на GitHub Pages.
+//           Флаг включает tools/export_static.py, когда собирает такую папку.
+const STATIC_DATA = false;
+// Формат картинок страниц в выгрузке: export_static.py сохраняет их в JPEG —
+// PNG со скана 300 dpi слишком тяжёлый для GitHub. Пиксели те же, координаты тоже.
+const STATIC_IMAGE_EXT = 'png';
+
+async function fetchJsonFile(path) {
+  const r = await fetch(path, { cache: 'no-cache' });
+  if (!r.ok) {
+    const e = new Error(r.status === 404 ? 'файл ' + path + ' не найден' : 'HTTP ' + r.status);
+    e.httpStatus = r.status;
+    throw e;
+  }
+  return r.json();
+}
+
+// Разбор по ID: у сервиса (дожидаясь конца разбора) или из файла рядом
+async function loadParse(id, onProgress) {
+  if (!STATIC_DATA) return waitForParse(id, onProgress);
+  const result = await fetchJsonFile(id + '.json');
+  // В результате адреса картинок — адреса сервиса; в папке они лежат рядом
+  (result.pages || []).forEach(p => { p.image_url = `pages/${id}/page-${p.number}.${STATIC_IMAGE_EXT}`; });
+  return { status: 'done', result, raw_ready: true };
+}
+
+if (STATIC_DATA) {
+  // Ссылка на разбор и сырой JSON — тоже из этой папки, не с сервиса
+  viewLink = id => new URL('view.html?id=' + encodeURIComponent(id), location.href).href;
+  downloadRawJson = async (id, filename) => {
+    try {
+      saveJsonFile(await fetchJsonFile('raw/' + id + '.json'), `raw_${filename || id}.json`);
+      showToast('Сырой JSON сохранён', 'success');
+    } catch (e) {
+      showToast('Сырой JSON: ' + e.message, 'error');
+    }
+  };
+}
+
+// Результат сервиса -> то представление, с которым работает подсветка:
+// parsed_list[i] — значения полей записи, field_mappings[i] — их рамки.
+// Координаты берутся из результата как есть: рамка = прямоугольник поля.
+function resultToView(result) {
+  // Интерфейс листает результат постранично: parsed_list[i] — запись
+  // страницы i+1. Поэтому раскладываем записи по номеру страницы, а не по
+  // порядку в списке: у страницы без записи — пустая запись, и записи
+  // соседних страниц не съезжают на чужой лист.
+  const pageCount = Math.max((result.pages || []).length, 1);
+  const parsed_list = [], field_mappings = [], field_links = [], pages_data = [];
+  for (let n = 1; n <= pageCount; n++) {
+    parsed_list.push({ _page: n, _empty: true, extra_fields: {}, validation_valid: true, validation_errors: [] });
+    field_mappings.push({});
+    field_links.push({});
+    // Весь текст страницы и её таблица (строки, графы, ячейки) — из результата
+    const page = (result.pages || []).find(p => p.number === n) || {};
+    pages_data.push({
+      number: n,
+      words: page.words || [],
+      lines: page.lines || [],
+      segments: page.segments || [],          // весь текст страницы блоками (формат 1.2)
+      table: (result.tables || []).find(t => t.page === n) || null,
+      table_grid: page.table_grid || null,          // линии таблицы — слой «Таблица»
+    });
+  }
+  const placed = new Set();
+  (result.documents || []).forEach(doc => {
+    const slot = Math.min(Math.max((doc.page || 1) - 1, 0), pageCount - 1);
+    if (placed.has(slot)) return;          // одна запись на страницу
+    placed.add(slot);
+    const parsed = {
+      _page: doc.page,
+      document_type: doc.document_type,
+      category: doc.category,
+      extracted_by: doc.extracted_by,
+      validation_valid: doc.validation ? doc.validation.valid : true,
+      validation_errors: doc.validation ? doc.validation.errors : [],
+      extra_fields: {},
+    };
+    const mapping = {}, links = {};
+    (doc.fields || []).forEach(f => {
+      const key = f.kind === 'standard' ? f.name : 'extra::' + f.name;
+      if (f.table_cell) links[key] = f.table_cell;     // строка и графа таблицы, где стоит значение
+      if (f.kind === 'standard') parsed[f.name] = f.value;
+      else parsed.extra_fields[f.name] = f.value;
+      if (f.boxes && f.boxes.length) {
+        mapping[key] = f.boxes.map(b => ({
+          text: b.text, left: b.x, top: b.y, width: b.w, height: b.h, confidence: b.confidence,
+        }));
+      }
+    });
+    parsed_list[slot] = parsed;
+    field_mappings[slot] = mapping;
+    field_links[slot] = links;
+  });
+  return {
+    parse_id: result.id,
+    filename: result.source ? result.source.filename : '',
+    parsed_list,
+    field_mappings,
+    field_links,
+    pages_data,
+    png_urls: (result.pages || []).map(p => p.image_url || null),
+    logs: result.logs || [],
+    warnings: result.warnings || [],
+    raw: result,
+  };
+}
+
+function applyServerPages(fileObj, view) {
+  view.png_urls.forEach((url, pageIdx) => {
+    if (!url) return;
+    if (fileObj.pages[pageIdx]) fileObj.pages[pageIdx].blob = url;
+    else fileObj.pages[pageIdx] = { blob: url, rotation: 0 };
+  });
+}
+
+function logParseMessages(view) {
+  (view.logs || []).forEach(l =>
+    addLog(l, l.includes('ОШИБКА')||l.includes('✗') ? 'error' : l.includes('ШАГ') ? 'step' : l.includes('ЗАВЕРШЕНА') ? 'success' : 'info')
+  );
+  (view.warnings || []).forEach(w => addLog('⚠ ' + w, 'error'));
+}
+
+function showResultPanels() {
+  document.getElementById('resultEmpty').style.display = 'none';
+  document.getElementById('resultNav').style.display = 'flex';
+  document.getElementById('actionsRow').style.display = 'flex';
+  document.getElementById('annotatedOverlayBar').style.display = 'flex';
+  renderResult();
+  rebuildOcrHitLayer();
+}
+
+// Открыть готовый разбор по его ID: из ссылки ?id=..., из истории.
+// Это и есть «компонента, которая получает ID и забирает результат».
+async function openParseById(id) {
+  setStatus('processing', 'Загрузка результата...');
+  const overlay = document.getElementById('processingOverlay');
+  overlay.classList.add('active');
+  document.getElementById('processingStep').textContent = 'ID ' + id;
+  try {
+    // Разбор ещё идёт — ждём его здесь же и открываем, когда будет готов
+    document.getElementById('previewImgWrap').classList.add('visible');
+    document.getElementById('previewEmpty').style.display = 'none';
+    const view = await loadParse(id, v => {
+      document.getElementById('processingStep').textContent = `ID ${id} — ${parseStatusText(v)}`;
+      setStatus('processing', parseStatusText(v));
+    });
+    const res = resultToView(view.result);
+    const fileObj = { file: null, name: res.filename || id, pages: [], status: 'done', result: res, parseId: id,
+                      rawReady: !!view.raw_ready };
+    applyServerPages(fileObj, res);
+    state.files = [fileObj];
+    state.results = [res];
+    state.accuracy = view.result.accuracy || null;        // сверка с эталоном, если он загружен
+    state.damage = view.result.damage || null;            // повреждения документа (damage.py)
+    state.changes = view.result.changes || null;          // журнал правок (changes.py)
+    initLayers(view.result.layers, view.result.timing, view.result.processing);   // слои, время, доля обработанного — из JSON
+    renderChanges();
+    clearLog();
+    logParseMessages(res);
+    showParse();
+    document.title = `${res.filename || id} — ДокАнализ`;
+    const params = new URLSearchParams(location.search);
+    // &layer=<id слоя>[,<id>…] — открыть сразу с этими слоями (только с ними)
+    const layerIds = applyLayerParam(params.get('layer'));
+    const blockParam = params.get('block');
+    if (blockParam) openBlock(id, blockParam, layerIds);
+    setStatus('done', 'Открыт разбор ' + id.slice(0, 8));
+  } catch (e) {
+    setStatus('error', 'Ошибка');
+    (e.logs || []).forEach(l => addLog(l, 'info'));
+    addLog(`✗ Разбор ${id}: ${e.message}`, 'error');
+    document.getElementById('previewImgWrap').classList.remove('visible');
+    document.getElementById('previewEmpty').style.display = '';
+    document.getElementById('previewEmptyText').textContent = e.httpStatus === 404
+      ? `Разбор ${id} не найден` : `Разбор ${id} не открылся: ${e.message}`;
+    showToast(e.httpStatus === 404 ? 'Разбор с таким ID не найден' : 'Ошибка: ' + e.message, 'error');
+  } finally {
+    overlay.classList.remove('active');
+  }
+}
+
+// Поле «Открыть результат по ID»: принимает сам ID или ссылку с ?id=...
+// Открывает его как отдельную страницу просмотра — у каждого разбора свой адрес.
+function openFromInput() {
+  const id = extractParseId(document.getElementById('openIdInput').value);
+  if (!id) {
+    showToast('Не похоже на ID разбора: нужно 32 символа из цифр и букв a–f', 'error');
+    return;
+  }
+  location.href = viewLink(id);
+}
+
+function showParse() {
+  state.currentFileIdx = 0; state.currentPageIdx = 0;
+  state.currentResFileIdx = 0; state.currentResPageIdx = 0;
+  document.getElementById('btnToggleLeft').disabled = false;
+  document.getElementById('btnToggleLeftHighlight').disabled = false;
+  showPreview(); updateNavButtons();
+  showResultPanels();
+}
+
+// Плашка над документом: ID разбора текущего результата и ссылка на него.
+// Нет ID (файл ещё не обработан или разбор не удался) — плашки нет.
+function renderParseBar(res) {
+  const bar = document.getElementById('parseBar');
+  if (!res || !res.parse_id) { bar.classList.remove('visible'); return; }
+  document.getElementById('parseBarId').textContent = res.parse_id;
+  document.getElementById('parseBarFile').textContent = res.filename || '';
+  document.getElementById('parseBarFile').title = res.filename || '';
+  bar.classList.add('visible');
+  setFocus('', '');
+}
+
+function copyParseLink() {
+  const res = state.results[state.currentResFileIdx];
+  if (!res || !res.parse_id) return;
+  copyText(viewLink(res.parse_id) + layersLinkPart(), 'Ссылка на результат скопирована');
+}
+
+// ════════════════════════════════════════════════
+// RESULTS
+// ════════════════════════════════════════════════
+function navigateResultPage(dir) {
+  const res = state.results[state.currentResFileIdx];
+  if (!res) return;
+  const newIdx = state.currentResPageIdx + dir;
+  if (newIdx < 0 || newIdx >= res.parsed_list.length) return;
+  state.currentResPageIdx = newIdx; clearHighlights(); clearResultSearch(); resetHlAll();
+  const f = state.files[state.currentFileIdx];
+  if (f && newIdx < f.pages.length) { state.currentPageIdx = newIdx; showPreview(); updateNavButtons(); }
+  renderResult(); rebuildOcrHitLayer();
+}
+
+function renderResult() {
+  const res   = state.results[state.currentResFileIdx];
+  renderParseBar(res);
+  const empty = document.getElementById('resultEmpty');
+
+  const hideAnnotation = () => {
+    document.getElementById('annotationWrap').classList.remove('visible');
+    document.getElementById('annotatedOverlayBar').style.display = 'none';
+  };
+
+  if (!res) {
+    // Результата для этого файла ещё нет (не запускали анализ) — показываем
+    // пустое состояние и ОБНУЛЯЕМ счётчики с именем файла: иначе панель
+    // продолжала подписываться именем предыдущего документа.
+    empty.style.display=''; hideAnnotation();
+    empty.innerHTML=`<div class="result-empty-icon">🔍</div><div style="font-size:13px;color:var(--muted)">Файл ещё не обработан</div>`;
+    document.getElementById('resultCounter').textContent = '—';
+    document.getElementById('resultPageCounter').textContent = '—';
+    document.getElementById('resultFileName').textContent = 'Нет результата';
+    return;
+  }
+
+  if (res.error && res.parsed_list.length === 0) {
+    empty.style.display=''; hideAnnotation();
+    empty.innerHTML=`<div class="result-empty-icon" style="opacity:1">⚠</div><div style="font-size:13px;color:var(--red)">${escHtml(res.error)}</div>`;
+    document.getElementById('resultCounter').textContent='—'; return;
+  }
+  if (res.parsed_list.length === 0) {
+    empty.style.display=''; hideAnnotation();
+    empty.innerHTML=`<div class="result-empty-icon">🔍</div><div style="font-size:13px;color:var(--muted)">Данные не найдены</div>`; return;
+  }
+
+  // Страниц в файле может оказаться больше, чем записей в результате (LLM
+  // вернул меньше записей, чем страниц) — не даём индексу страницы уехать за
+  // границу массива, иначе parsed стал бы undefined и отрисовка упала бы на
+  // первом же обращении к его полям.
+  if (state.currentResPageIdx >= res.parsed_list.length) state.currentResPageIdx = res.parsed_list.length - 1;
+  if (state.currentResPageIdx < 0) state.currentResPageIdx = 0;
+
+  empty.style.display='none';
+  document.getElementById('annotationWrap').classList.add('visible');
+  document.getElementById('annotatedOverlayBar').style.display = 'flex';
+
+  const parsed = res.parsed_list[state.currentResPageIdx];
+  const fi = state.currentResFileIdx+1, ft = state.results.length;
+  const pi = state.currentResPageIdx+1, pt = res.parsed_list.length;
+  const mapping = getCurrentMapping() || {};
+
+  // Рисуем аннотационный canvas справа и точно те же блоки слева поверх оригинала —
+  // значения теперь пишутся ПРЯМО ВНУТРИ цветных рамок на обоих белых листах (drawFieldChip)
+  drawAnnotationCanvas(mapping);
+  redrawCanvas();
+
+  document.getElementById('resultCounter').textContent = `стр.${pi}/${pt}`;
+  document.getElementById('resultPageCounter').textContent = `стр.${pi}/${pt}`;
+  document.getElementById('resultFileName').textContent = res.filename || '—';
+  document.getElementById('prevResPageBtn').disabled = state.currentResPageIdx <= 0;
+  document.getElementById('nextResPageBtn').disabled = state.currentResPageIdx >= pt-1;
+
+  const isValid = parsed.validation_valid;
+  const errors  = parsed.validation_errors || [];
+  const category = parsed.category || 'прочее';
+  const docType  = parsed.document_type || null;
+
+  const statusBar = document.getElementById('resultStatusBar');
+  statusBar.innerHTML = `
+    <span class="category-tag">🏷 ${escHtml(category)}${docType ? ' · ' + escHtml(docType) : ''}</span>
+    <span class="validation-pill ${isValid ? 'valid' : 'invalid'}" title="${errors.map(escHtml).join('; ')}">
+      ${isValid ? '✓ Валидно' : `✗ ${errors.length} ошиб.`}
+    </span>
+  `;
+}
+
+// ════════════════════════════════════════════════
+// ANNOTATION CANVAS (правая панель — белый лист + блоки)
+// ════════════════════════════════════════════════
+
+let _leftBgVisible  = true;
+let _rightBgVisible = true;
+
+// Рисует белый холст той же ширины/высоты что левое изображение
+// и накладывает поверх те же блоки (+ подписи со значениями) на тех же координатах
+// ════════════════════════════════════════════════
+// ВЕСЬ ТЕКСТ И ТАБЛИЦА: данные страницы, связь значения со строкой и графой
+// ════════════════════════════════════════════════
+let _rightTextVisible = true;
+
+function pageDataOf(res, idx) {
+  return res && res.pages_data ? res.pages_data[idx] || null : null;
+}
+function linksOf(res, idx) {
+  return res && res.field_links ? res.field_links[idx] || {} : {};
+}
+function getCurrentPageData() { return pageDataOf(state.results[state.currentResFileIdx], state.currentResPageIdx); }
+function getPreviewPageData() { return pageDataOf(getResultForFileIdx(state.currentFileIdx), state.currentPageIdx); }
+function getCurrentLinks()    { return linksOf(state.results[state.currentResFileIdx], state.currentResPageIdx); }
+function getPreviewLinks()    { return linksOf(getResultForFileIdx(state.currentFileIdx), state.currentPageIdx); }
+
+function bboxToBlock(b) { return { left: b.x, top: b.y, width: b.w, height: b.h }; }
+
+// Весь распознанный текст страницы серым — на своих местах, как в документе.
+// Найденные значения рисуются поверх цветными плашками.
+function drawAllWords(ctx, words) {
+  if (!words || !words.length) return;
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  words.forEach(w => {
+    const text = String(w.text || '').trim();
+    if (!text) return;
+    // Неуверенно прочитанное (печать, подписи, обрывки линеек) — бледнее:
+    // оно тоже выводится, но не спорит с настоящим текстом документа
+    ctx.fillStyle = (w.confidence != null && w.confidence < 50) ? '#b4b8c2' : '#3f4452';
+    const s = scaleBlock(bboxToBlock(w));
+    if (s.h < 3 || s.w < 2) return;
+    ctx.font = `${Math.max(6, s.h * 0.85)}px Inter, sans-serif`;
+    const k = Math.min(1.3, s.w / (ctx.measureText(text).width || 1));
+    ctx.save();
+    ctx.translate(s.x, s.y + s.h / 2);
+    ctx.scale(k, 1);
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+// Какая ячейка таблицы сейчас в фокусе: наведение на ячейку таблицы справа
+// или на поле, у которого есть место в таблице.
+function getActiveLink(links) {
+  if (state.activeLink) return state.activeLink;
+  if (state.activeSegment != null) {
+    const pd = getCurrentPageData();
+    const seg = pd && pd.segments && pd.segments[state.activeSegment];
+    if (seg && seg.table_cell) return seg.table_cell;
+  }
+  const field = getActiveFieldName();
+  return field && links ? links[field] || null : null;
+}
+
+// Подсветка связи: строка целиком — лёгкой заливкой, её название и код,
+// сама ячейка и заголовок графы — пунктирной рамкой.
+function drawTableLink(ctx, pageData, link) {
+  const t = pageData && pageData.table;
+  if (!t || !link) return;
+  const row = t.rows.find(r => r.index === link.row);
+  const col = t.columns.find(c => c.index === link.column);
+  // Связь рисуем только у строк показателей и итогов: у шапки, разделов и
+  // текста вокруг таблицы (реквизиты, подписи) ни кода, ни графы нет
+  if (!row || (row.kind !== 'item' && row.kind !== 'total')) return;
+  const boxes = [];
+  if (row) {
+    row.cells.forEach(c => {
+      if ((c.column === t.label_column || c.column === t.code_column || c.column === link.column) && c.bbox)
+        boxes.push(c.bbox);
+    });
+  }
+  if (col && col.role === 'value' && col.header_bbox) boxes.push(col.header_bbox);
+  ctx.save();
+  if (row) {
+    const s = scaleBlock(bboxToBlock(row.bbox));
+    ctx.fillStyle = 'rgba(250,204,21,0.12)';
+    ctx.fillRect(s.x, s.y, s.w, s.h);
+  }
+  ctx.setLineDash([5, 3]);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(234,179,8,0.95)';
+  boxes.forEach(b => {
+    const s = scaleBlock(bboxToBlock(b));
+    ctx.strokeRect(s.x - 3, s.y - 3, s.w + 6, s.h + 6);
+  });
+  ctx.restore();
+}
+
+// ── Блоки всего текста ─────────────────────────────────────────
+function hasSegments(pd) { return !!(pd && pd.segments && pd.segments.length); }
+
+// «Весь текст» выключен — на листе справа не остаётся ничего (раньше
+// оставались найденные значения, и казалось, что кнопка скрывает не всё).
+// Слева блоки от этой кнопки не зависят: там свой переключатель «Подсветка».
+function visibleSegments(pd, side) {
+  if (!hasSegments(pd)) return [];
+  if (side === 'right' && !_rightTextVisible) return [];
+  return pd.segments;
+}
+
+// Какие блоки сейчас выделены: под курсором (и все куски того же поля),
+// выбранное поле из списка, ячейка таблицы, совпадения поиска.
+function activeSegmentIds(pd, links) {
+  const ids = new Set();
+  if (!hasSegments(pd)) return ids;
+  const segs = pd.segments;
+  if (state.activeSegment != null) {
+    const seg = segs[state.activeSegment];
+    if (seg) {
+      ids.add(seg.id);
+      if (seg.field) segs.forEach(s => { if (s.field === seg.field) ids.add(s.id); });
+    }
+  }
+  const field = getActiveFieldName();
+  if (field) segs.forEach(s => { if (s.field === field) ids.add(s.id); });
+  if (state.activeLink) {
+    segs.forEach(s => {
+      if (s.table_cell && s.table_cell.row === state.activeLink.row && s.table_cell.column === state.activeLink.column)
+        ids.add(s.id);
+    });
+  }
+  (state.searchIds || []).forEach(id => ids.add(id));
+  (state.relatedIds || []).forEach(id => ids.add(id));     // значения наведённой подписи
+  if (pinnedOn(pd)) state.pinned.segIds.forEach(id => ids.add(id));   // закреплённый блок
+  return ids;
+}
+
+// Текст в блоке: крупно, насколько позволяет высота, и сжат по ширине,
+// чтобы поместиться целиком — так видно весь текст, а не «Уставн…».
+function drawSegmentText(ctx, seg, x, y, w, h, active) {
+  const text = String(seg.text || '');
+  if (!text || w < 4 || h < 4) return;
+  const size = Math.max(5, Math.min(h * 0.8, 18));
+  ctx.font = `${seg.kind === 'field' ? 700 : 500} ${size}px Inter, sans-serif`;
+  const width = ctx.measureText(text).width || 1;
+  const k = Math.min(1, (w - 4) / width);
+  ctx.save();
+  roundedRectPath(ctx, x, y, w, h, 3);
+  ctx.clip();
+  ctx.fillStyle = active ? BLOCK.activeText : BLOCK.text;
+  ctx.textBaseline = 'middle';
+  ctx.translate(x + 2, y + h / 2 + 0.5);
+  ctx.scale(k, 1);
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+}
+
+// solid — блок с заливкой и текстом (белый лист справа или скрытый оригинал
+// слева); иначе только рамка поверх скана, чтобы не закрывать документ.
+function drawSegmentBlock(ctx, seg, solid, active) {
+  const s = scaleBlock(bboxToBlock(seg.bbox));
+  const x = s.x - 1, y = s.y - 1, w = s.w + 2, h = s.h + 2;
+  ctx.save();
+  roundedRectPath(ctx, x, y, w, h, 3);
+  if (solid) {
+    ctx.fillStyle = active ? BLOCK.activeFill : BLOCK.fill;
+    ctx.fill();
+  } else if (active) {
+    ctx.fillStyle = BLOCK.leftActive;
+    ctx.fill();
+  }
+  if (active) {
+    ctx.shadowColor = 'rgba(29,78,216,0.9)';
+    ctx.shadowBlur = 10;
+  }
+  ctx.lineWidth = active ? 2.5 : 1.2;
+  ctx.strokeStyle = active ? BLOCK.activeStroke : (solid ? BLOCK.stroke : BLOCK.leftStroke);
+  ctx.stroke();
+  ctx.restore();
+  if (solid) drawSegmentText(ctx, seg, x, y, w, h, active);
+}
+
+function drawSegmentsLayer(ctx, pd, links, solid, side) {
+  // Слой «Блоки» выключен — блоков не видно, кроме того, на который навели
+  // или который закреплён (иначе непонятно, что выбрано)
+  const blocksOn = blocksLayerOn();
+  const segs = blocksOn ? visibleSegments(pd, side) : [];
+  const activeOnly = !blocksOn && !(side === 'right' && !_rightTextVisible);
+  if (!segs.length && !pinnedOn(pd) && !(activeOnly && (state.activeSegment != null || state.hoverWord))) return;
+  const active = activeSegmentIds(pd, links);
+  // Блок закреплён (щелчком или по ссылке) — остальное приглушаем, чтобы он
+  // сразу бросался в глаза, но было видно, где он стоит на листе
+  const dim = pinnedOn(pd);
+  ctx.save();
+  if (dim) ctx.globalAlpha = 0.3;
+  segs.forEach(seg => { if (!active.has(seg.id)) drawSegmentBlock(ctx, seg, solid, false); });
+  ctx.restore();
+  // выделенные — поверх остальных, чтобы свечение не перекрывали соседи;
+  // при скрытом тексте справа — только закреплённый блок
+  const shown = segs.length ? pd.segments
+    : pd.segments.filter(seg => isPinnedSeg(pd, seg) || (activeOnly && active.has(seg.id)));
+  shown.forEach(seg => { if (active.has(seg.id)) drawSegmentBlock(ctx, seg, solid, true); });
+  if (dim && state.pinned.raw && !state.pinned.layerId) drawPinnedRaw(ctx, state.pinned.raw);
+  if (dim && state.pinned.word) drawPinnedRaw(ctx, state.pinned.word);   // закреплённое слово
+  // «По словам»: пунктиром — слово под курсором
+  if (state.wordMode && state.hoverWord && state.hoverWord.page === pd.number) drawPinnedRaw(ctx, state.hoverWord);
+}
+
+// ── Строка текста над документом ───────────────────────────────
+function isNumberText(t) { return /^[\s\d.,()\-—]+$/.test(String(t || '')) && /\d/.test(String(t || '')); }
+
+// Переключатель: вид (ползунок, цвет, «вкл/выкл») и aria-pressed — по состоянию
+function setSwitch(id, on) {
+  const btn = document.getElementById(id);
+  if (!btn) return;
+  btn.classList.toggle('active', !!on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+// «Связанные значения» при каждом открытии выключены — включают их сами,
+// когда нужно. Выбор не запоминается.
+state.showLinks = false;
+
+function syncLinksToggle() { setSwitch('linksToggle', state.showLinks); }
+
+syncLinksToggle();
+
+function toggleLinkedValues() {
+  state.showLinks = !state.showLinks;
+  syncLinksToggle();
+  // сразу перерисовать строку для блока, на который уже наведён курсор
+  if (state.lastFocus) setFocus(...state.lastFocus);
+}
+
+// Строка над документом. Когда «Связанные значения» выключены, выводится
+// только текст блока: без серой подписи (показатель, код, графа) и без
+// значений. Подсветка на листах от кнопки не зависит.
+function setFocus(context, text, values, keepContext) {
+  state.lastFocus = [context, text, values, keepContext];
+  if (!state.showLinks) { if (!keepContext) context = ''; values = []; }
+  const ctxEl = document.getElementById('focusContext');
+  const txtEl = document.getElementById('focusText');
+  const valEl = document.getElementById('focusValues');
+  if (valEl) {
+    valEl.innerHTML = (text && values && values.length)
+      ? values.map(v => `<span class="focus-chip">${v.label ? escHtml(v.label) + ':' : 'Значение:'}<b>${escHtml(v.value)}</b></span>`).join('')
+      : '';
+  }
+  if (!ctxEl || !txtEl) return;
+  if (!text) {
+    ctxEl.textContent = '';
+    txtEl.className = 'focus-text';
+    txtEl.innerHTML = '<span class="focus-hint">Наведите на любой блок документа — здесь появится его текст</span>';
+    return;
+  }
+  ctxEl.textContent = context || '';
+  txtEl.className = 'focus-text' + (isNumberText(text) ? ' number' : '');
+  txtEl.textContent = text;
+}
+
+// Подпись к ячейке таблицы: строка (название, код) и графа (заголовок)
+function tableCellContext(pd, cell) {
+  const t = pd && pd.table;
+  if (!t || !cell) return '';
+  const row = t.rows.find(r => r.index === cell.row);
+  const col = t.columns.find(c => c.index === cell.column);
+  if (!row || !col) return '';
+  if (row.kind === 'header' || row.kind === 'numbering') return 'Заголовок графы таблицы';
+  if (row.kind === 'section') return 'Раздел таблицы';
+  if (row.kind === 'other') return '';
+  const parts = [];
+  if (col.role === 'label') parts.push('Показатель');
+  else if (col.role === 'code') parts.push('Код строки');
+  if (col.role !== 'label' && row.label) parts.push(row.label);
+  if (row.code && col.role !== 'code') parts.push('код ' + row.code);
+  if (col.role === 'value' && col.header) parts.push(col.header);
+  return parts.join(' · ');
+}
+
+function focusForField(fieldName) {
+  const parsed = getCurrentParsed();
+  const link = getCurrentLinks()[fieldName];
+  const label = getFieldColor(fieldName).label || fieldName.replace('extra::', '');
+  const context = link
+    ? [link.row_label, link.row_code ? 'код ' + link.row_code : '', link.column_header].filter(Boolean).join(' · ')
+    : label;
+  const value = getFieldValue(fieldName, parsed);
+  setFocus(context, link ? tidyNumber(value) : value);    // в таблице — число без обрывков линейки
+}
+
+function focusForSegment(pd, seg) {
+  state.relatedIds = [];
+  if (!seg) { setFocus('', ''); return; }
+  if (seg.field) { focusForField(seg.field); return; }
+  const rel = relatedForSegment(pd, seg);
+  state.relatedIds = rel.ids;
+  if (seg.kind === 'cell') {
+    setFocus(rel.context || tableCellContext(pd, seg.table_cell) || 'Текст документа', seg.text, rel.values);
+    return;
+  }
+  const unsure = seg.confidence != null && seg.confidence < 50 ? ' · распознано неуверенно' : '';
+  setFocus(rel.context || ('Текст документа' + unsure), seg.text, rel.values);
+}
+
+// Что связано с блоком-подписью: у названия показателя — его значения по
+// графам, у реквизита («Организация») — его значение. Возвращает блоки,
+// которые надо подсветить вместе с подписью, и значения для строки сверху.
+function normLabel(t) {
+  return String(t || '').toLowerCase().replace(/[:\s.]+$/, '').replace(/\s+/g, ' ').trim();
+}
+
+// Число из графы значений без обрывков линейки, которые OCR дописывает
+// к краю: «(1 066)!», «(594):», «2489]», «|176». Цифры не трогаем; скобку
+// отрицательного числа, потерянную с одного края, возвращаем: «250)» →
+// «(250)». Текст без цифр (прочерк, слова) выводится как есть.
+function tidyNumber(text) {
+  const src = String(text || '').trim();
+  if (/^[\-—–_\s]+$/.test(src)) return '—';            // прочерк: «——», «—_-»
+  if (!/\d/.test(src)) return src;
+  let t = src.replace(/^[^\d(\-—–]+/, '').replace(/[^\d)]+$/, '');
+  // Обрезаем только мусор вокруг числа: «лизинг (код ОКЭД 64910)» — не число
+  if (!/^[\d\s.,()\-—–]+$/.test(t) || src.length - t.length > 3) return src;
+  const open = t.startsWith('('), close = t.endsWith(')');
+  if (open && !close) t += ')';
+  else if (close && !open) t = '(' + t;
+  return t;
+}
+
+function relatedForSegment(pd, seg) {
+  const out = { ids: [], values: [], context: null };
+  if (!pd || !seg || seg.kind === 'field') return out;
+  const t = pd.table;
+
+  // 1. Название показателя — значения его строки по всем графам
+  if (t && seg.table_cell && seg.table_cell.column === t.label_column) {
+    const row = t.rows.find(r => r.index === seg.table_cell.row);
+    if (row && (row.kind === 'item' || row.kind === 'total')) {
+      t.columns.filter(c => c.role === 'value').forEach(c => {
+        const segs = pd.segments.filter(s => s.table_cell && s.table_cell.row === row.index && s.table_cell.column === c.index);
+        segs.forEach(s => out.ids.push(s.id));
+        const cell = row.cells.find(x => x.column === c.index);
+        const text = tidyNumber(segs.length ? segs.map(s => s.text).join(' ') : (cell ? cell.text : ''));
+        out.values.push({
+          label: c.header || c.period || ('Графа ' + (c.number || c.index + 1)),
+          value: text || '—',
+        });
+      });
+      return out;
+    }
+  }
+
+  // 2. Подпись, для которой найдено поле с таким же названием
+  //    («Организация» → «ОАО "Витмил"», «Сумма:» → «258.00 BYN»)
+  const key = normLabel(seg.text);
+  const fieldKeys = [...new Set(pd.segments.filter(s => s.field).map(s => s.field))];
+  const match = key && fieldKeys.find(k => normLabel(getFieldColor(k).label || k.replace('extra::', '')) === key);
+  if (match) {
+    pd.segments.filter(s => s.field === match).forEach(s => out.ids.push(s.id));
+    out.values.push({ label: '', value: getFieldValue(match, getCurrentParsed()) || '—' });
+    return out;
+  }
+
+  // 3. Строка реквизитов в разлиновке над таблицей: слева подпись, правее значение
+  if (t && seg.table_cell) {
+    const row = t.rows.find(r => r.index === seg.table_cell.row);
+    if (row && row.kind === 'other') {
+      const y0 = row.bbox.y, y1 = row.bbox.y + row.bbox.h;
+      const inRow = pd.segments
+        .filter(s => { const cy = s.bbox.y + s.bbox.h / 2; return cy >= y0 && cy < y1; })
+        .sort((a, b) => a.bbox.x - b.bbox.x);
+      if (inRow.length && inRow[0].id === seg.id) {
+        const rest = inRow.slice(1);
+        rest.forEach(s => out.ids.push(s.id));
+        out.values.push({ label: '', value: rest.length ? rest.map(s => s.text).join(' ') : 'значение не указано' });
+      } else if (inRow.length) {
+        out.context = inRow[0].text;           // значение реквизита: сверху — его подпись
+        out.ids.push(inRow[0].id);
+      }
+    }
+  }
+  return out;
+}
+
+// ════════════════════════════════════════════════
+// СЛОИ — из самого JSON разбора (result.layers). Просмотр не знает заранее,
+// какие слои бывают: меню, кнопка и легенда строятся по тому, что пришло в
+// файле, и все слои рисуются одинаково. Слоёв может быть сколько угодно —
+// у каждой системы разбора свои этапы. Формат слоя:
+//   { id, title, description, color, enabled,
+//     text   — писать текст элемента в рамке на листе справа,
+//     fill   — заливать рамку, dashed — рамки пунктиром,
+//     role   — 'blocks': слой включает/выключает сами блоки разбора,
+//     items: [{page, x, y, w, h, text, weak} | {page, x1, y1, x2, y2}] }
+// Формат описан в сервисе разбора: parser_service/layers.py, docs/parser_api.md.
+// ════════════════════════════════════════════════
+state.layerDefs = [];          // слои из JSON открытого разбора
+state.layers = {};             // id слоя -> включён ли
+
+// Время обработки (result.timing, формат выдачи PaddleOCR): всего, по
+// страницам и по слоям. У слоя — layer.timing: seconds, total_seconds
+state.timing = null;
+
+function fmtSec(s) {
+  if (s == null || isNaN(s)) return '';
+  s = Number(s);
+  if (s < 0.001) return '<1 мс';
+  if (s < 1) return Math.round(s * 1000) + ' мс';
+  if (s < 60) return s.toFixed(1).replace('.', ',') + ' с';
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = Math.round(s % 60);
+  return (h ? h + ' ч ' : '') + m + ' мин' + (sec ? ' ' + sec + ' с' : '');
+}
+
+// Время слоя для меню и легенды: «12,3 с» или «вместе со «Слова OCR»»
+function layerTimeText(l) {
+  const t = l.timing;
+  if (!t) return '';
+  if (t.same_as) {
+    const other = state.layerDefs.find(x => x.id === t.same_as);
+    return 'вместе со «' + (other ? other.title : t.same_as) + '»';
+  }
+  return fmtSec(t.seconds);
+}
+
+// Под меню слоёв: сколько шёл весь разбор, распознавание и каждая страница
+function timingSummaryHtml() {
+  const t = state.timing;
+  if (!t) return '';
+  const total = t.total_sec ?? t.duration_sec;
+  if (total == null) return '';
+  const parts = [`<b>Всего ${fmtSec(total)}</b>`];
+  if (t.recognition_sec != null) parts.push('распознавание ' + fmtSec(t.recognition_sec));
+  if (t.postprocess_sec != null) parts.push('после него ' + fmtSec(t.postprocess_sec));
+  const pages = (t.pages || []).map(p => `стр. ${p.page}: ${fmtSec(p.seconds)}`).join(', ');
+  return `<div class="layers-timing"><div class="layers-timing-title">Время обработки</div>${parts.join(' · ')}` +
+         (pages ? `<div>${pages}</div>` : '') +
+         (t.layers ? '' : '<div class="muted">по шагам не замерялось</div>') + '</div>';
+}
+
+// Сколько документа реально обработано (result.processing): доля того, что
+// есть на скане (ячейки и участки текста с чернилами), и что из этого есть в
+// результате. Не «100% минус штрафы». Верность прочитанного не проверяется.
+state.processing = null;
+
+function fmtPct(p) { return p == null ? '—' : String(p).replace('.', ',') + '%'; }
+
+function renderProcessing() {
+  const btn = document.getElementById('procBadge');
+  if (!btn) return;
+  const p = state.processing;
+  if (!p || p.percent == null) { btn.style.display = 'none'; return; }
+  btn.style.display = '';
+  btn.textContent = `Обработано ${fmtPct(p.percent)}`;
+  btn.className = 'btn btn-secondary proc-badge ' + (p.percent >= 95 ? 'good' : p.percent >= 80 ? 'mid' : 'bad')
+    + (state.layers.missed ? ' on' : '');
+  btn.title = `Обработано ${p.ok} из ${p.total} — по самому скану\n` +
+    (p.stats || []).map(s => `${s.title}: ${s.ok} из ${s.total}`).join('\n') +
+    `\n\nЩелчок — ${state.layers.missed ? 'скрыть' : 'показать'} необработанное на листе`;
+}
+
+// Показать или скрыть на листе необработанное (слой «Не обработано»)
+function toggleMissed() {
+  const i = state.layerDefs.findIndex(l => l.id === 'missed');
+  if (i < 0) return;
+  setLayer(i, !state.layers.missed);
+}
+
+// ── Сверка с эталоном (result.accuracy) ─────────────
+// Эталон — файл, где человек записал, что на самом деле в документе. Процент —
+// доля совпавшего (верно / проверено). Черновик эталона собирается из самого
+// разбора: скачать, исправить по документу, загрузить.
+state.accuracy = null;
+
+function renderAccuracy() {
+  const btn = document.getElementById('accBadge');
+  if (!btn) return;
+  const a = state.accuracy;
+  if (!a || a.percent == null) { btn.style.display = 'none'; return; }
+  btn.style.display = '';
+  btn.textContent = `Верно ${fmtPct(a.percent)}`;
+  btn.className = 'btn btn-secondary proc-badge ' + (a.percent >= 95 ? 'good' : a.percent >= 80 ? 'mid' : 'bad')
+    + (state.layers.truth_errors ? ' on' : '');
+  btn.title = `Совпало с эталоном ${a.ok} из ${a.total}\n` +
+    (a.stats || []).map(s => `${s.title}: ${s.ok} из ${s.total}`).join('\n') +
+    `\n\nЩелчок — ${state.layers.truth_errors ? 'скрыть' : 'показать'} ошибки на листе`;
+}
+
+function toggleTruthErrors() {
+  const i = state.layerDefs.findIndex(l => l.id === 'truth_errors');
+  if (i >= 0) setLayer(i, !state.layers.truth_errors);
+}
+
+function currentParseId() {
+  const res = state.results[state.currentResFileIdx];
+  return res && res.parse_id;
+}
+
+function downloadTruthTemplate() {
+  const id = currentParseId();
+  if (id) location.href = '/api/v1/parses/' + encodeURIComponent(id) + '/truth/template';
+}
+
+async function uploadTruth(file) {
+  const id = currentParseId();
+  document.getElementById('truthInput').value = '';
+  if (!id || !file) return;
+  try {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const acc = await apiJson('/api/v1/parses/' + encodeURIComponent(id) + '/truth', { method: 'POST', body: form });
+    showToast(`Эталон загружен: верно ${fmtPct(acc && acc.percent)}`, 'success');
+    setTimeout(() => location.reload(), 600);       // слои и проценты — заново из JSON
+  } catch (e) { showToast('Эталон не загружен: ' + e.message, 'error'); }
+}
+
+async function removeTruth() {
+  const id = currentParseId();
+  if (!id || !confirm('Убрать эталон этого разбора?')) return;
+  try {
+    const r = await fetch('/api/v1/parses/' + encodeURIComponent(id) + '/truth', { method: 'DELETE' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    location.reload();
+  } catch (e) { showToast('Не удалось: ' + e.message, 'error'); }
+}
+
+function accuracySummaryHtml() {
+  const a = state.accuracy;
+  const actions = STATIC_DATA ? '' : `<div class="truth-actions">
+      <button class="btn btn-secondary" onclick="downloadTruthTemplate()" title="Эталон, собранный из этого разбора: сверьте с документом и исправьте">⬇ Черновик эталона</button>
+      <button class="btn btn-secondary" onclick="document.getElementById('truthInput').click()">⬆ Загрузить эталон</button>
+      ${a ? '<button class="btn btn-secondary" onclick="removeTruth()">✕ Убрать</button>' : ''}</div>`;
+  if (!a || a.percent == null) {
+    return `<div class="layers-timing layers-proc"><div class="layers-timing-title">Сверка с эталоном</div>` +
+      `<div class="muted">эталон не загружен — без него верность прочитанного не проверить</div>${actions}</div>`;
+  }
+  const stats = (a.stats || []).map(s =>
+    `<div class="row"><span>${escHtml(s.title)}</span><b>${s.ok} из ${s.total}</b></div>`).join('');
+  const errs = (a.errors || []).slice(0, 50).map(e =>
+    `<div>${escHtml(e.where)}: ожидалось «${escHtml(e.expected)}», в разборе «${escHtml(e.got)}»</div>`).join('');
+  return `<div class="layers-timing layers-proc"><div class="layers-timing-title">Сверка с эталоном</div>` +
+    `<b>верно ${a.ok} из ${a.total} — ${fmtPct(a.percent)}</b>${stats}` +
+    (errs ? `<div class="truth-errors">${errs}</div>` : '') + actions + '</div>';
+}
+
+// ── Журнал правок (result.changes) ─────────────────
+// Всё, что сервис исправил после распознавания: где, было -> стало и почему.
+// Восстановленное по справочнику формы (не распознано, а подставлено из
+// бланка) — зелёной строкой. Щелчок — показать место на листе.
+state.changes = null;
+state.changesHidden = new Set();
+state.changesCollapsed = false;
+
+function changeText(t, cls, empty) {
+  return t ? `<span class="${cls}">${escHtml(t)}</span>` : `<span class="chg-empty">${empty}</span>`;
+}
+
+function renderChanges() {
+  const panel = document.getElementById('changesPanel');
+  if (!panel) return;
+  const ch = state.changes;
+  if (!ch) { panel.style.display = 'none'; return; }
+  panel.style.display = '';
+  document.getElementById('changesCount').textContent = ch.count;
+  const a = state.accuracy;
+  document.getElementById('changesAcc').innerHTML = a && a.percent != null
+    ? `Сверка с эталоном: <b>верно ${a.ok} из ${a.total} — ${fmtPct(a.percent)}</b>, расхождений ${a.errors_total || 0}` +
+      (a.labels_from_form ? ` · названий строк из справочника: ${a.labels_from_form}` : '')
+    : 'эталон не загружен';
+  document.getElementById('changesFilters').innerHTML = (ch.rules || []).map(r =>
+    `<button class="chg-chip${state.changesHidden.has(r.rule) ? ' off' : ''}" ` +
+    `onclick="event.stopPropagation(); toggleChangeRule('${escHtml(r.rule)}')">${escHtml(r.title)}<b>${r.count}</b></button>`).join('');
+  const rows = (ch.items || []).filter(it => !state.changesHidden.has(it.rule)).map(it => {
+    const where = `стр. ${it.page}${it.where ? ' · ' + escHtml(it.where) : ''}`;
+    let main;
+    if (it.restored) {
+      main = `+ ${changeText(it.after, '', '(пусто)')}`;
+    } else if (it.before === it.after) {
+      main = changeText(it.after, '', '(пусто)');            // рамка: текст тот же
+    } else {
+      main = `${changeText(it.before, 'chg-before', '(пусто)')} → ${changeText(it.after, 'chg-after', '(убрано)')}`;
+    }
+    const steps = it.steps && it.steps.length > 1 ? ` (${it.steps.map(escHtml).join(' → ')})` : '';
+    const why = (it.restored ? 'ВОССТАНОВЛЕНО ПО СПРАВОЧНИКУ ФОРМЫ — текст подставлен из бланка, а не распознан. ' : '') +
+      `<span class="rule">${escHtml(it.title)}${steps}:</span> ${escHtml(it.why)}`;
+    return `<div class="chg-row${it.restored ? ' restored' : ''}" onclick="pinChange('${escHtml(it.id)}')">` +
+      `<div class="chg-where">${where}</div><div class="chg-main">${main}<div class="chg-why">${why}</div></div></div>`;
+  }).join('');
+  document.getElementById('changesBody').innerHTML = rows ||
+    `<div class="chg-row"><div></div><div class="chg-empty">${ch.count ? 'все правки скрыты фильтром' : 'правок нет'}</div></div>`;
+  document.getElementById('changesBody').classList.toggle('hidden', state.changesCollapsed);
+  document.getElementById('changesFilters').classList.toggle('hidden', state.changesCollapsed);
+  document.getElementById('changesToggle').classList.toggle('collapsed', state.changesCollapsed);
+}
+
+function toggleChanges() { state.changesCollapsed = !state.changesCollapsed; renderChanges(); }
+
+function toggleChangeRule(rule) {
+  if (state.changesHidden.has(rule)) state.changesHidden.delete(rule); else state.changesHidden.add(rule);
+  renderChanges();
+}
+
+function pinChange(id) {
+  const found = findLayerItem(id, ['changes']);
+  if (found) pinLayerItem(found.layer, found.item);
+}
+
+// ── Повреждения документа (result.damage) ──────────
+// Клякса, закрашено маркером, надрыв: где на скане (слой «Повреждения») и что
+// из-за них потеряно (слой «Потеряно из-за повреждений» — на листе результата
+// в рамке задетой клетки написано, что там случилось). Наведение на место
+// или на клетку подсвечивает их вместе на обеих сторонах, щелчок — закрепляет.
+const DAMAGE_LAYERS = ['damage', 'damage_cells'];
+state.damage = null;
+state.hoverDamage = null;
+
+function damageItems() { return (state.damage && state.damage.items) || []; }
+
+function renderDamage() {
+  const btn = document.getElementById('dmgBadge');
+  if (!btn) return;
+  const n = damageItems().length;
+  if (!n) { btn.style.display = 'none'; return; }
+  const on = DAMAGE_LAYERS.some(id => state.layers[id]);
+  btn.style.display = '';
+  btn.textContent = `⚠ Повреждения ${n}`;
+  btn.className = 'btn btn-secondary proc-badge bad' + (on ? ' on' : '');
+  btn.title = damageItems().map(it => `стр. ${it.page}, ${it.where}: ${it.title}`).join('\n') +
+    `\n\nЩелчок — ${on ? 'скрыть' : 'показать'} на листе; список — в меню «Слои»`;
+}
+
+function toggleDamage() {
+  const on = !DAMAGE_LAYERS.some(id => state.layers[id]);
+  DAMAGE_LAYERS.forEach(id => { if (state.layers.hasOwnProperty(id)) state.layers[id] = on; });
+  renderLayersMenu(); rebuildOcrHitLayer(); redrawCanvas(); redrawAnnotation();
+}
+
+function damageCellText(it, c) {
+  const where = c.code ? `строка ${c.code}` : (c.place || (c.label ? `«${c.label}»` : 'клетка'));
+  const what = c.status === 'lost' ? 'не прочитано' : `прочитано «${c.got}» — ненадёжно`;
+  return `${where}, ${c.column_title}: ${what}`;
+}
+
+function damageSummaryHtml() {
+  const items = damageItems();
+  if (!state.damage) return '';
+  if (!items.length) {
+    return `<div class="layers-timing layers-proc"><div class="layers-timing-title">Повреждения</div>` +
+      `<div class="muted">клякс, зачёркиваний маркером и надрывов не найдено</div></div>`;
+  }
+  const list = items.map(it => {
+    const cells = (it.cells || []).slice(0, 6).map(c => escHtml(damageCellText(it, c))).join('<br>');
+    const more = (it.cells || []).length > 6 ? `<br>… ещё ${(it.cells || []).length - 6}` : '';
+    return `<div class="damage-item" onclick="pinDamage('${escHtml(it.id)}')">` +
+      `⚠ <b>${escHtml(it.title)}</b> — стр. ${it.page}, ${escHtml(it.where)}` +
+      (cells ? `<div class="cells">${cells}${more}</div>` : '') + '</div>';
+  }).join('');
+  return `<div class="layers-timing layers-proc"><div class="layers-timing-title">Повреждения</div>` +
+    `<b>${items.length} — задели данные: ${state.damage.affected}</b>` +
+    `<div class="damage-list">${list}</div>` +
+    `<div class="muted">щелчок — показать место на листе</div></div>`;
+}
+
+// Место повреждения по ID (p1-d2) или по ID задетой клетки (p1-d2-c1)
+function damageIdOf(id) { const m = /^(p\d+-d\d+)/.exec(String(id || '')); return m ? m[1] : null; }
+
+function pinDamage(id) {
+  const found = findLayerItem(id, ['damage']);
+  if (!found) return;
+  DAMAGE_LAYERS.forEach(l => { if (state.layers.hasOwnProperty(l)) state.layers[l] = true; });
+  document.getElementById('layersMenu').classList.remove('open');
+  pinLayerItem(found.layer, found.item);
+  rebuildOcrHitLayer();
+}
+
+// Место и все задетые им клетки — толстой рамкой (на обеих сторонах)
+function drawDamageFocus(ctx, pd, damageId, side) {
+  if (!pd || !damageId) return;
+  DAMAGE_LAYERS.forEach(lid => {
+    const layer = state.layerDefs.find(l => l.id === lid);
+    if (!layer) return;
+    (layer.byPage[pd.number] || []).filter(it => damageIdOf(it.id) === damageId).forEach(it => {
+      const s = scaleBlock(bboxToBlock(itemBox(it)));
+      ctx.save();
+      ctx.shadowColor = rgba(layer.color, 0.9); ctx.shadowBlur = 8;
+      ctx.fillStyle = rgba(layer.color, 0.16);
+      ctx.fillRect(s.x - 3, s.y - 3, s.w + 6, s.h + 6);
+      ctx.lineWidth = 3; ctx.strokeStyle = darker(layer.color);
+      ctx.strokeRect(s.x - 3, s.y - 3, s.w + 6, s.h + 6);
+      ctx.restore();
+      if (side === 'right' && layer.text) drawItemText(ctx, it, layer.color, medianItemH(layer.byPage[pd.number] || []));
+    });
+  });
+}
+
+// Зоны наведения повреждений — поверх зон блоков, на обеих сторонах
+function addDamageHits(sides) {
+  if (!DAMAGE_LAYERS.some(id => state.layers[id])) return;
+  sides.forEach(({ layer, pd }) => {
+    if (!pd) return;
+    DAMAGE_LAYERS.forEach(lid => {
+      const def = state.layerDefs.find(l => l.id === lid);
+      if (!def || !state.layers[lid]) return;
+      (def.byPage[pd.number] || []).forEach(it => {
+        const s = scaleBlock(bboxToBlock(itemBox(it)));
+        const div = document.createElement('div');
+        div.className = 'ocr-hit damage-hit';
+        div.style.left = s.x + 'px'; div.style.top = s.y + 'px';
+        div.style.width = s.w + 'px'; div.style.height = s.h + 'px';
+        div.title = it.label || it.text || def.title;
+        const id = damageIdOf(it.id);
+        div.addEventListener('mouseenter', () => { state.hoverDamage = id; redrawCanvas(); redrawAnnotation(); });
+        div.addEventListener('mouseleave', () => { state.hoverDamage = null; redrawCanvas(); redrawAnnotation(); });
+        div.addEventListener('click', e => { e.stopPropagation(); pinDamage(id); });
+        layer.appendChild(div);
+      });
+    });
+  });
+}
+
+function processingSummaryHtml() {
+  const p = state.processing;
+  if (!p || p.percent == null) return '';
+  const stats = (p.stats || []).map(s =>
+    `<div class="row"><span>${escHtml(s.title)}</span><b>${s.ok} из ${s.total}</b></div>`).join('');
+  const pages = (p.pages || []).map(x => `стр. ${x.page}: ${fmtPct(x.percent)}`).join(', ');
+  return `<div class="layers-timing layers-proc"><div class="layers-timing-title">Обработано по скану</div>` +
+    `<b>${p.ok} из ${p.total} — ${fmtPct(p.percent)}</b>${stats}` +
+    (pages ? `<div>${pages}</div>` : '') +
+    `<div class="muted">что есть на листе и попало в результат; верность прочитанного не проверяется</div></div>`;
+}
+
+function initLayers(layers, timing, processing) {
+  state.timing = timing && typeof timing === 'object' ? timing : null;
+  state.processing = processing && typeof processing === 'object' ? processing : null;
+  state.layerDefs = (Array.isArray(layers) ? layers : []).filter(l => l && l.id != null).map(l => {
+    const byPage = {};
+    (l.items || []).forEach(it => { (byPage[it.page] = byPage[it.page] || []).push(it); });
+    return { ...l, id: String(l.id), title: l.title || String(l.id), color: l.color || '#64748b', byPage };
+  });
+  state.layers = {};
+  state.layerDefs.forEach(l => { state.layers[l.id] = !!l.enabled; });
+  renderLayersMenu();
+}
+
+// Блоки разбора (наведение, закрепление, ссылки) включает слой с role
+// 'blocks'. Нет такого слоя в JSON — блоки видны всегда.
+function blocksLayerOn() {
+  const roles = state.layerDefs.filter(l => l.role === 'blocks');
+  return !roles.length || roles.some(l => state.layers[l.id]);
+}
+
+function layersOn() { return state.layerDefs.filter(l => state.layers[l.id]); }
+
+function renderLayersMenu() {
+  const menu = document.getElementById('layersMenu');
+  if (!menu) return;
+  menu.innerHTML = state.layerDefs.length ? state.layerDefs.map((l, i) => `
+    <label class="layer-row">
+      <input type="checkbox" ${state.layers[l.id] ? 'checked' : ''} onchange="setLayer(${i}, this.checked)">
+      <span class="layer-swatch" style="background:${escHtml(l.color)}"></span>
+      <span class="layer-name">${escHtml(l.title)}${layerTimeText(l)
+        ? ` <span class="layer-time">· ${escHtml(layerTimeText(l))}</span>` : ''}</span>
+      ${l.description ? `<span class="layer-hint">${escHtml(l.description)}</span>` : ''}
+    </label>`).join('')
+    : '<div class="layer-empty">В JSON этого разбора нет слоёв (layers)</div>';
+  menu.innerHTML += damageSummaryHtml() + processingSummaryHtml() + accuracySummaryHtml() + timingSummaryHtml();
+  renderProcessing();
+  renderAccuracy();
+  renderDamage();
+  const on = layersOn();
+  // На кнопке — названия всех включённых слоёв
+  const text = !state.layerDefs.length ? 'нет в JSON' : on.length ? on.map(l => l.title).join(', ') : 'нет';
+  const btn = document.getElementById('layersBtn');
+  btn.textContent = `Слои: ${text} ▾`;
+  btn.title = on.length ? 'Включены: ' + on.map(l => l.title).join(', ') : 'Слои выключены';
+}
+
+function toggleLayersMenu(event) {
+  if (event) event.stopPropagation();
+  const menu = document.getElementById('layersMenu');
+  const open = !menu.classList.contains('open');
+  if (open) {
+    // меню — поверх всего: строка над документом обрезает всё, что ниже неё
+    const r = document.getElementById('layersBtn').getBoundingClientRect();
+    menu.style.top = (r.bottom + 6) + 'px';
+    menu.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
+    renderLayersMenu();
+  }
+  menu.classList.toggle('open', open);
+}
+
+document.addEventListener('click', e => {
+  const menu = document.getElementById('layersMenu');
+  if (menu && menu.classList.contains('open') && !menu.contains(e.target)) menu.classList.remove('open');
+});
+
+function setLayer(index, on) {
+  const l = state.layerDefs[index];
+  if (!l) return;
+  state.layers[l.id] = on;
+  renderLayersMenu();
+  if (DAMAGE_LAYERS.includes(l.id)) rebuildOcrHitLayer();
+  redrawCanvas(); redrawAnnotation();
+}
+
+// ── Слои в ссылке ─────────────────────────────────
+// /view?id=<разбор>&layer=ocr_words — открыть сразу с этим слоем (только с
+// ним; несколько — через запятую). С &block=<id элемента> — ещё и выделить
+// этот элемент слоя: слово OCR, линию таблицы, поле, блок этапа.
+function applyLayerParam(param) {
+  if (!param) return null;
+  const wanted = String(param).split(',').map(x => x.trim()).filter(Boolean);
+  const known = wanted.filter(id => state.layers.hasOwnProperty(id));
+  const unknown = wanted.filter(id => !known.includes(id));
+  if (unknown.length) showToast(`Слоя «${unknown.join('», «')}» в этом разборе нет`, 'error');
+  if (!known.length) return null;
+  state.layerDefs.forEach(l => { state.layers[l.id] = known.includes(l.id); });
+  renderLayersMenu(); redrawCanvas(); redrawAnnotation();
+  return known;
+}
+
+// Часть ссылки со слоями — если включены не те, что по умолчанию
+function layersLinkPart() {
+  const on = layersOn().map(l => l.id);
+  const byDefault = state.layerDefs.filter(l => l.enabled).map(l => l.id);
+  if (on.join(',') === byDefault.join(',')) return '';
+  return '&layer=' + encodeURIComponent(on.join(','));
+}
+
+// Элемент слоя по ID: в указанных слоях (layerIds) или, без них, в любом
+function findLayerItem(id, layerIds) {
+  const layers = layerIds ? state.layerDefs.filter(l => layerIds.includes(l.id)) : state.layerDefs;
+  for (const l of layers) {
+    for (const items of Object.values(l.byPage)) {
+      const item = items.find(it => it.id != null && String(it.id) === id);
+      if (item) return { layer: l, item };
+    }
+  }
+  return null;
+}
+
+function itemBox(it) {
+  if (it.x1 == null) return { x: it.x, y: it.y, w: it.w, h: it.h };
+  const x = Math.min(it.x1, it.x2), y = Math.min(it.y1, it.y2);   // линия — тонкая рамка вокруг
+  return { x: x - 3, y: y - 3, w: Math.abs(it.x2 - it.x1) + 6, h: Math.abs(it.y2 - it.y1) + 6 };
+}
+
+// Выделить элемент слоя: включить слой, перейти на страницу, обвести, прокрутить
+function pinLayerItem(layer, item) {
+  if (!state.layers[layer.id]) { state.layers[layer.id] = true; renderLayersMenu(); }
+  if (state.wordMode) toggleWordMode(false);
+  goToPage(item.page - 1);
+  const bbox = itemBox(item);
+  const text = [item.label, item.text || item.value].filter(Boolean).join(': ');
+  state.pinned = { page: item.page, blockId: String(item.id), segId: null, segIds: [],
+                   raw: { id: String(item.id), bbox, text: text || layer.title },
+                   layerId: layer.id, layerTitle: layer.title };
+  renderBlockPin(); focusPinned(); redrawCanvas(); redrawAnnotation();
+  scrollToBox(bbox);
+}
+
+// Цвет слоя -> rgba с прозрачностью и потемнее (для текста на белом)
+function hexRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  const n = m ? parseInt(m[1], 16) : 0x64748b;
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) { return `rgba(${hexRgb(hex).join(',')},${a})`; }
+function darker(hex) { return `rgb(${hexRgb(hex).map(v => Math.round(v * 0.55)).join(',')})`; }
+
+const WEAK_COLOR = '#dc2626';      // неуверенное (item.weak) — красным пунктиром
+
+// Обычная высота строки текста слоя на странице, в пикселях экрана
+function medianItemH(items) {
+  const hs = items.filter(it => it.text != null && it.h)
+    .map(it => scaleBlock(bboxToBlock({ x: it.x, y: it.line_y ?? it.y, w: it.w, h: it.line_h ?? it.h })).h)
+    .sort((a, b) => a - b);
+  return hs.length ? hs[hs.length >> 1] : 0;
+}
+
+function drawItemText(ctx, it, color, med) {
+  const text = String(it.text || '').trim();
+  const s = scaleBlock(bboxToBlock(it));
+  if (!text || s.h < 3 || s.w < 2) return;
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = it.weak ? WEAK_COLOR : darker(color);
+  // Размер букв — по высоте строки (line_y/line_h, если есть), но не дальше
+  // обычной для страницы: у слов без высоких букв рамка ниже, а склеенная
+  // строка OCR — вдвое выше, и буквы скакали бы по размеру
+  const ln = it.line_h ? scaleBlock(bboxToBlock({ x: it.x, y: it.line_y ?? it.y, w: it.w, h: it.line_h })) : s;
+  const fh = med ? Math.min(Math.max(ln.h, med * 0.75), med * 1.3) : ln.h;
+  ctx.font = `${Math.max(6, fh * 0.8)}px Inter, sans-serif`;
+  const k = Math.min(1, (s.w - 2) / (ctx.measureText(text).width || 1));
+  // по середине строки, а не рамки слова: иначе слова одной строки «прыгают»
+  const cy = Math.min(Math.max(ln.y + ln.h / 2, s.y), s.y + s.h);
+  ctx.translate(s.x + 1, cy);
+  ctx.scale(Math.max(0.3, k), 1);
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+}
+
+function drawLayerItems(ctx, layer, items, side) {
+  const med = side === 'right' && layer.text ? medianItemH(items) : 0;
+  ctx.save();
+  items.forEach(it => {
+    if (it.x1 != null) {                                    // линия
+      const a = scaleBlock(bboxToBlock({ x: it.x1, y: it.y1, w: 0, h: 0 }));
+      const b = scaleBlock(bboxToBlock({ x: it.x2, y: it.y2, w: 0, h: 0 }));
+      ctx.strokeStyle = rgba(layer.color, 0.85); ctx.lineWidth = 1.5;
+      ctx.setLineDash(layer.dashed ? [5, 3] : []);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      return;
+    }
+    if (it.w == null || it.h == null) return;
+    const s = scaleBlock(bboxToBlock(it));
+    const pad = layer.fill ? 2 : 0;
+    if (layer.fill) {
+      ctx.fillStyle = rgba(layer.color, 0.22);
+      ctx.fillRect(s.x - pad, s.y - pad, s.w + 2 * pad, s.h + 2 * pad);
+    }
+    ctx.strokeStyle = it.weak ? rgba(WEAK_COLOR, 0.9) : rgba(layer.color, 0.95);
+    ctx.lineWidth = layer.fill ? 2 : 1.2;
+    ctx.setLineDash(it.weak ? [3, 2] : layer.dashed ? [5, 3] : []);
+    ctx.strokeRect(s.x - pad, s.y - pad, s.w + 2 * pad, s.h + 2 * pad);
+    // Справа лист белый — пишем в рамке текст элемента (у слоя text: true)
+    if (side === 'right' && layer.text) drawItemText(ctx, it, layer.color, med);
+  });
+  ctx.restore();
+}
+
+// Есть ли у слоя что показать на этой странице. Слой блоков — это сами
+// блоки разбора (pages[].segments), его items пустые
+function layerHasData(layer, pd) {
+  if (!pd) return false;
+  if (layer.role === 'blocks') return (pd.segments || []).length > 0;
+  return (layer.byPage[pd.number] || []).length > 0;
+}
+
+// Легенда над листом: названия включённых слоёв цветом их рамок.
+// Слой без данных на этой странице — бледный, с пометкой «нет данных»
+function renderLegend(side, pd) {
+  const el = document.getElementById(side === 'right' ? 'layersLegendRight' : 'layersLegendLeft');
+  if (!el) return;
+  const on = layersOn();
+  el.classList.toggle('visible', !!pd && state.layerDefs.length > 0);
+  el.innerHTML = !pd ? '' : `<div class="layers-legend-inner"><span class="legend-title">Слои</span>${
+    on.length ? on.map(l => {
+      const has = layerHasData(l, pd);
+      return `<span class="legend-item${has ? '' : ' nodata'}" title="${escHtml(l.description || '')}">` +
+             `<span class="legend-swatch" style="background:${escHtml(l.color)}"></span>${escHtml(l.title)}` +
+             `${layerTimeText(l) ? `<span class="legend-time">${escHtml(layerTimeText(l))}</span>` : ''}` +
+             `${has ? '' : ' — нет данных'}</span>`;
+    }).join('') : '<span class="legend-item nodata">все выключены</span>'}</div>`;
+}
+
+function drawLayers(ctx, pd, mapping, side) {
+  renderLegend(side, pd);
+  if (!pd || !state.imgNaturalW) return;
+  // Выбран элемент слоя (ссылка &layer=…&block=…) — остальное приглушаем
+  const p = state.pinned;
+  const pinnedItem = p && p.layerId && p.page === pd.number;
+  ctx.save();
+  if (pinnedItem) ctx.globalAlpha = 0.3;
+  // В порядке из JSON: следующий слой рисуется поверх предыдущего
+  layersOn().forEach(l => {
+    if (l.role === 'blocks') return;              // блоки рисует сам просмотр
+    const items = l.byPage[pd.number];
+    if (items && items.length) drawLayerItems(ctx, l, items, side);
+  });
+  ctx.restore();
+  if (pinnedItem) drawPinnedLayerItem(ctx, p, side);
+  if (pinnedItem && DAMAGE_LAYERS.includes(p.layerId)) drawDamageFocus(ctx, pd, damageIdOf(p.blockId), side);
+  else if (state.hoverDamage) drawDamageFocus(ctx, pd, state.hoverDamage, side);
+}
+
+// Выбранный элемент слоя — поверх всего, толстой рамкой цвета слоя
+function drawPinnedLayerItem(ctx, p, side) {
+  const layer = state.layerDefs.find(l => l.id === p.layerId);
+  const item = layer && (layer.byPage[p.page] || []).find(it => String(it.id) === p.blockId);
+  if (!item) return;
+  const s = scaleBlock(bboxToBlock(itemBox(item)));
+  ctx.save();
+  ctx.shadowColor = rgba(layer.color, 0.9); ctx.shadowBlur = 10;
+  ctx.fillStyle = rgba(layer.color, 0.18);
+  ctx.fillRect(s.x - 4, s.y - 4, s.w + 8, s.h + 8);
+  ctx.lineWidth = 3; ctx.strokeStyle = darker(layer.color);
+  ctx.strokeRect(s.x - 4, s.y - 4, s.w + 8, s.h + 8);
+  ctx.restore();
+  if (side === 'right' && layer.text && item.x1 == null) drawItemText(ctx, item, layer.color, 0);
+}
+
+// ════════════════════════════════════════════════
+// ССЫЛКА НА БЛОК: /view?id=<ID разбора>&block=<ID блока>
+// У каждого блока итогового JSON есть block_id (p1-b42), у блоков, строк и
+// слов сырого JSON — id (p1-r3, p1-r3-l2, p1-r3-l2-w5). По ссылке просмотр
+// открывает нужную страницу, выделяет блок, приглушает остальное и
+// прокручивает к нему. Щелчок по блоку на листе закрепляет его так же —
+// тогда над документом появляется кнопка «Ссылка на блок».
+// ════════════════════════════════════════════════
+
+// state.pinned: null | { page, blockId, segId, segIds, raw: null | { id, bbox, text },
+//                        word: null | { id, bbox, text } }
+// Щелчок закрепляет блок, а в режиме «По словам» — слово.
+state.pinned = null;
+
+const BLOCK_RE = /^p(\d+)-b(\d+)$/;
+const WORD_RE = /^p(\d+)-b(\d+)-w(\d+)$/;
+
+// Слова блока с их ID (p1-b42-w1, p1-b42-w2, …) — из строк текста страницы.
+// У разбора без ID слов (выгружен раньше) ID считаются так же, как в сервисе.
+function segWords(pd, seg) {
+  if (!pd || !seg) return [];
+  if (!pd._words) {
+    pd._words = {};                                   // block_id -> слова
+    const byBox = {};
+    pd.segments.forEach(s => { const k = boxKey(s.bbox); if (!(k in byBox)) byBox[k] = s; });
+    (pd.lines || []).forEach(line => (line.blocks || []).forEach(b => {
+      const own = byBox[boxKey(b.bbox)];
+      if (!own) return;
+      const bid = b.block_id || segBlockId(pd, own);
+      pd._words[bid] = (b.words || []).map((w, i) => ({
+        id: w.id || `${bid}-w${i + 1}`, text: w.text, bbox: { x: w.x, y: w.y, w: w.w, h: w.h } }));
+    }));
+  }
+  const bid = segBlockId(pd, seg);
+  if (pd._words[bid]) return pd._words[bid];
+  // Значение внутри более широкого блока той же строки — слова хозяина
+  const host = pd.segments.find(s => s !== seg && pd._words[segBlockId(pd, s)] && centerInside(seg.bbox, s.bbox));
+  return host ? pd._words[segBlockId(pd, host)].filter(w => centerInside(w.bbox, seg.bbox)) : [];
+}
+function boxKey(b) { return [b.x, b.y, b.w, b.h].join(','); }
+
+const RAW_BLOCK_RE = /^p(\d+)-r\d+(?:-l\d+(?:-w\d+)?)?$/;
+
+// ID блока; у разбора, выгруженного до появления ID, — тот же по номеру
+function segBlockId(pd, seg) { return seg.block_id || `p${pd.number}-b${seg.id}`; }
+function pinnedOn(pd) { return !!(state.pinned && pd && pd.number === state.pinned.page); }
+function isPinnedSeg(pd, seg) { return pinnedOn(pd) && state.pinned.segIds.includes(seg.id); }
+
+// Щелчок по блоку закрепляет его, повторный щелчок — снимает.
+// Отдельные слова — в режиме «По словам» (переключатель над документом).
+function togglePinSegment(pd, segId) {
+  const seg = pd && pd.segments[segId];
+  if (!seg) return;
+  if (pinnedOn(pd) && !state.pinned.raw && !state.pinned.word && state.pinned.segId === segId) {
+    unpinBlock(); return;
+  }
+  pinSegment(pd, seg);
+}
+
+// ── Режим «По словам» ──────────────────────────────────────────
+// На листе — те же блоки. При наведении внутри блока пунктиром выделяется
+// слово под курсором, над документом его текст и ID (p1-b42-w2); щелчок
+// закрепляет слово, ссылка ведёт на слово.
+state.wordMode = false;
+state.hoverWord = null;
+
+function toggleWordMode(on) {
+  state.wordMode = on === undefined ? !state.wordMode : !!on;
+  setSwitch('wordsToggle', state.wordMode);
+  state.hoverWord = null;
+  state.activeSegment = null; state.relatedIds = [];
+  // Закреплённое не переносится между режимами: слово -> его блок, блок снимается
+  if (state.pinned) {
+    if (!state.wordMode && state.pinned.word) {
+      const p = state.pinned;
+      state.pinned = p.segId != null ? { ...p, word: null, segIds: [p.segId] } : null;
+    } else if (state.wordMode && !state.pinned.word) {
+      state.pinned = null;
+    }
+  }
+  renderBlockPin();
+  if (state.pinned) focusPinned(); else setFocus('', '');
+  rebuildOcrHitLayer(); redrawCanvas(); redrawAnnotation();
+}
+
+// Все слова страницы с ID — по блокам, без повторов
+function pageWords(pd) {
+  if (!pd) return [];
+  if (!pd._pageWords) {
+    const seen = new Set();
+    pd._pageWords = [];
+    pd.segments.forEach(seg => segWords(pd, seg).forEach(w => {
+      if (seen.has(w.id)) return;
+      seen.add(w.id);
+      pd._pageWords.push({ ...w, kind: 'text', segId: seg.id, blockId: segBlockId(pd, seg) });
+    }));
+  }
+  return pd._pageWords;
+}
+
+// Слово блока под курсором: точка -> координаты листа -> слово, в которое
+// она попала, а между словами — ближайшее по горизонтали
+function wordAt(pd, seg, event) {
+  const layer = event.currentTarget && event.currentTarget.parentElement;
+  if (!layer) return null;
+  const r = layer.getBoundingClientRect();
+  const x = (event.clientX - r.left) * state.imgNaturalW / r.width;
+  const y = (event.clientY - r.top) * state.imgNaturalH / r.height;
+  const words = segWords(pd, seg);
+  const inside = words.find(w => x >= w.bbox.x - 3 && x <= w.bbox.x + w.bbox.w + 3
+                                && y >= w.bbox.y - 3 && y <= w.bbox.y + w.bbox.h + 3);
+  if (inside) return inside;
+  let best = null, dist = Infinity;
+  words.forEach(w => {
+    const d = Math.abs(x - (w.bbox.x + w.bbox.w / 2));
+    if (d < dist) { dist = d; best = w; }
+  });
+  return best;
+}
+
+function onWordHover(pd, seg, event) {
+  const w = wordAt(pd, seg, event);
+  if (!w) return;
+  if (state.hoverWord && state.hoverWord.id === w.id) return;     // то же слово — не перерисовываем
+  state.activeSegment = seg.id;                                   // блок слова — подсвечен
+  state.hoverWord = { ...w, page: pd.number };
+  setFocus('Слово ' + w.id, w.text, [], true);
+  redrawCanvas(); redrawAnnotation();
+}
+
+function onWordLeave() {
+  state.hoverWord = null;
+  state.activeSegment = null;
+  redrawCanvas(); redrawAnnotation();
+  if (state.pinned) focusPinned(); else setFocus('', '');
+}
+
+function togglePinWord(pd, w) {
+  if (pinnedOn(pd) && state.pinned.word && state.pinned.word.id === w.id) { unpinBlock(); return; }
+  const segId = w.segId != null ? w.segId : pd.segments.findIndex(s => segWords(pd, s).some(x => x.id === w.id));
+  state.pinned = { page: pd.number, blockId: w.blockId || segBlockId(pd, pd.segments[segId]), segId,
+                   segIds: segId >= 0 ? [segId] : [], raw: null, word: w };
+  renderBlockPin(); focusPinned(); redrawCanvas(); redrawAnnotation();
+}
+
+
+function pinSegment(pd, seg, word) {
+  state.pinned = { page: pd.number, blockId: segBlockId(pd, seg), segId: seg.id, segIds: [seg.id],
+                   raw: null, word: word || null };
+  renderBlockPin(); focusPinned(); redrawCanvas(); redrawAnnotation();
+}
+
+function unpinBlock() {
+  state.pinned = null;
+  state.relatedIds = [];
+  renderBlockPin(); setFocus('', ''); redrawCanvas(); redrawAnnotation();
+}
+
+// Esc и ✕ снимают выделение
+function unpinStep() { unpinBlock(); }
+
+// ID того, на что ведёт ссылка: выбранное слово или весь блок
+function pinnedRef() {
+  const p = state.pinned;
+  return p ? (p.word ? p.word.id : p.blockId) : '';
+}
+
+function renderBlockPin() {
+  const box = document.getElementById('blockPin');
+  if (!box) return;
+  box.classList.toggle('visible', !!state.pinned);
+  document.getElementById('blockPinId').textContent = pinnedRef();
+  document.getElementById('blockLinkBtn').textContent =
+    state.pinned && state.pinned.word ? '🔗 Ссылка на слово' : '🔗 Ссылка на блок';
+}
+
+// Над документом — закреплённый блок: его текст (и связанные значения)
+function focusPinned() {
+  const p = state.pinned;
+  if (!p) return;
+  if (p.word) {
+    state.relatedIds = [];
+    setFocus('Слово ' + p.word.id, p.word.text, [], true);
+    return;
+  }
+  if (p.raw) {
+    state.relatedIds = [];
+    setFocus((p.layerTitle ? 'Слой «' + p.layerTitle + '»' : 'Сырой JSON') + ' · ' + p.raw.id, p.raw.text, []);
+    return;
+  }
+  const pd = pageDataOf(state.results[state.currentResFileIdx], p.page - 1);
+  const seg = pd && pd.segments[p.segId];
+  if (seg) focusForSegment(pd, seg);
+}
+
+function copyBlockLink() {
+  const res = state.results[state.currentResFileIdx];
+  if (!state.pinned || !res) return;
+  const ref = pinnedRef();
+  const url = viewLink(res.parse_id) + layersLinkPart() + '&block=' + encodeURIComponent(ref);
+  copyText(url, (state.pinned.word ? 'Ссылка на слово ' : 'Ссылка на блок ') + ref + ' скопирована');
+}
+
+function goToPage(idx) {
+  if (idx === state.currentPageIdx) return;
+  state.currentPageIdx = idx;
+  showPreview(); updateNavButtons(); syncResultToPreview();
+}
+
+// Прокрутить так, чтобы блок оказался посередине видимой части листа
+// (под закреплённой строкой и панелью кнопок)
+function scrollToBox(bbox) {
+  const img = document.getElementById('previewImg');
+  const go = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const s = scaleBlock(bboxToBlock(bbox));
+    const y = img.getBoundingClientRect().top + window.scrollY + s.y + s.h / 2;
+    const covered = 112 + 46;                       // строка над документом + панель кнопок
+    window.scrollTo({ top: Math.max(0, y - (covered + window.innerHeight) / 2), behavior: 'smooth' });
+    redrawCanvas(); redrawAnnotation();
+  }));
+  if (img.complete && img.naturalWidth) go();
+  else img.addEventListener('load', go, { once: true });
+}
+
+// Сырой JSON разбора — у сервиса или из папки рядом (GitHub)
+async function loadRaw(parseId) {
+  const raw = STATIC_DATA ? await fetchJsonFile('raw/' + parseId + '.json')
+                          : await apiJson('/api/v1/parses/' + encodeURIComponent(parseId) + '/raw');
+  // ID по порядку блоков, строк и слов — те же, что ставит сервис; нужны
+  // для сырого JSON, выгруженного до их появления
+  (raw.pages || []).forEach(page => (page.blocks || []).forEach((b, bi) => {
+    b.id = b.id || `p${page.number}-r${bi + 1}`;
+    (b.lines || []).forEach((l, li) => {
+      l.id = l.id || `${b.id}-l${li + 1}`;
+      (l.words || []).forEach((w, wi) => { w.id = w.id || `${l.id}-w${wi + 1}`; });
+    });
+  }));
+  return raw;
+}
+
+// Блок, строка или слово сырого JSON -> { id, bbox, words }
+function findRawNode(page, id) {
+  for (const b of page.blocks || []) {
+    const lines = b.lines || [];
+    if (b.id === id) return { id, bbox: b.bbox, words: lines.flatMap(l => l.words || []) };
+    for (const l of lines) {
+      if (l.id === id) return { id, bbox: l.bbox, words: l.words || [] };
+      for (const w of l.words || []) {
+        if (w.id === id) return { id, bbox: { x: w.x, y: w.y, w: w.w, h: w.h }, words: [w] };
+      }
+    }
+  }
+  return null;
+}
+
+function centerInside(a, b) {
+  const cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+  return cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h;
+}
+
+function blockNotFound(ref) {
+  showToast(`Блок «${ref}» в этом разборе не найден`, 'error');
+}
+
+// Открыть блок из ссылки: блок итогового JSON (p1-b42) или сырого (p1-r3…)
+async function openBlock(parseId, ref, layerIds) {
+  ref = String(ref || '').trim();
+  const res = state.results[state.currentResFileIdx];
+  // Ссылка с &layer=…: block — элемент этого слоя (слово OCR, линия таблицы,
+  // поле, блок этапа). Ищем сначала в нём
+  const inLayer = findLayerItem(ref, layerIds);
+  if (inLayer) return pinLayerItem(inLayer.layer, inLayer.item);
+  ref = ref.toLowerCase();
+  let m = ref.match(WORD_RE);
+  if (m) {
+    // Слово блока: p1-b42-w2 — закрепляем блок и выбираем в нём слово
+    const pd = pageDataOf(res, +m[1] - 1);
+    const blockId = `p${m[1]}-b${m[2]}`;
+    const seg = pd && (pd.segments.find(s => s.block_id === blockId) || pd.segments[+m[2]]);
+    const word = seg && pageWords(pd).find(w => w.id === ref);
+    if (!word) return blockNotFound(ref);
+    goToPage(pd.number - 1);
+    toggleWordMode(true);                    // ссылка на слово — сразу режим «По словам»
+    togglePinWord(pd, word);
+    scrollToBox(word.bbox);
+    return;
+  }
+  m = ref.match(BLOCK_RE);
+  if (m) {
+    if (state.wordMode) toggleWordMode(false);
+    const pd = pageDataOf(res, +m[1] - 1);
+    const seg = pd && (pd.segments.find(s => s.block_id === ref) || pd.segments[+m[2]]);
+    if (!seg) return blockNotFound(ref);
+    goToPage(pd.number - 1);
+    pinSegment(pd, seg);
+    scrollToBox(seg.bbox);
+    return;
+  }
+  m = ref.match(RAW_BLOCK_RE);
+  if (!m) {
+    // не блок и не сырой JSON — может, элемент какого-то слоя
+    const any = findLayerItem(ref, null);
+    return any ? pinLayerItem(any.layer, any.item) : blockNotFound(ref);
+  }
+  let raw;
+  try { raw = await loadRaw(parseId); }
+  catch (e) { showToast('Сырой JSON не загрузился: ' + e.message, 'error'); return; }
+  const page = (raw.pages || []).find(p => p.number === +m[1]);
+  const node = page && findRawNode(page, ref);
+  const pd = pageDataOf(res, +m[1] - 1);
+  if (!node || !pd) return blockNotFound(ref);
+  // Блоки итогового JSON, собранные из этих слов: по raw_words, а у разбора
+  // без них — по положению на листе
+  const wordIds = node.words.map(w => w.id);
+  const linked = pd.segments.some(s => Array.isArray(s.raw_words));
+  const segIds = pd.segments.filter(s => linked
+      ? (s.raw_words || []).some(id => wordIds.includes(id))
+      : node.words.some(w => centerInside({ x: w.x, y: w.y, w: w.w, h: w.h }, s.bbox)))
+    .map(s => s.id);
+  goToPage(pd.number - 1);
+  state.pinned = { page: pd.number, blockId: node.id, segId: null, segIds,
+                   raw: { id: node.id, bbox: node.bbox, text: node.words.map(w => w.text).join(' ') } };
+  renderBlockPin(); focusPinned(); redrawCanvas(); redrawAnnotation();
+  scrollToBox(node.bbox);
+}
+
+// Рамка блока сырого JSON — пунктиром поверх листа
+function drawPinnedRaw(ctx, raw) {
+  const s = scaleBlock(bboxToBlock(raw.bbox));
+  ctx.save();
+  ctx.fillStyle = 'rgba(245,158,11,0.12)';
+  ctx.fillRect(s.x - 4, s.y - 4, s.w + 8, s.h + 8);
+  ctx.setLineDash([6, 4]);
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = 'rgba(245,158,11,1)';
+  ctx.strokeRect(s.x - 4, s.y - 4, s.w + 8, s.h + 8);
+  ctx.restore();
+}
+
+// Esc снимает закреплённый блок (во фрейме — раньше, чем закрыть фрейм)
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && state.pinned) { e.preventDefault(); unpinStep(); }
+});
+
+// Наведение на блок — на любом из листов
+function onSegmentEnter(side, id) {
+  const pd = side === 'left' ? getPreviewPageData() : getCurrentPageData();
+  const seg = pd && pd.segments[id];
+  state.activeSegment = id;
+  state.activeField = null; state.activeBlock = null; state.activeLink = null;
+  focusForSegment(pd, seg);                 // заодно находит связанные блоки
+  redrawCanvas(); redrawAnnotation();
+}
+
+function onSegmentLeave() {
+  state.activeSegment = null;
+  state.relatedIds = [];
+  redrawCanvas(); redrawAnnotation();
+  // Ушли с блока — над документом снова закреплённый блок, если он есть
+  if (state.pinned) focusPinned(); else setFocus('', '');
+}
+
+function toggleRightText() {
+  _rightTextVisible = !_rightTextVisible;
+  setSwitch('btnToggleText', _rightTextVisible);
+  redrawCanvas();
+  redrawAnnotation();
+  rebuildOcrHitLayer();
+}
+
+function drawAnnotationCanvas(mapping, parsed) {
+  const img    = document.getElementById('previewImg');
+  const wrap   = document.getElementById('annotationWrap');
+  const sheet  = document.getElementById('annotationSheet');
+  const canvas = document.getElementById('annotationCanvas');
+
+  if (!img || !img.naturalWidth) {
+    // Изображение ещё не загружено — подождём
+    img.addEventListener('load', () => drawAnnotationCanvas(mapping, parsed), { once: true });
+    return;
+  }
+
+  // Синхронизируем размеры с левым изображением точно
+  const dispW = img.offsetWidth;
+  const dispH = img.offsetHeight;
+
+  sheet.style.width  = dispW + 'px';
+  sheet.style.height = dispH + 'px';
+  wrap.style.width   = dispW + 'px';
+  wrap.style.height  = dispH + 'px';
+
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width  = dispW * dpr;
+  canvas.height = dispH * dpr;
+  canvas.style.width  = dispW + 'px';
+  canvas.style.height = dispH + 'px';
+
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, dispW, dispH);
+  try {          // слои — поверх, при любом выходе ниже
+
+  const pageData = getCurrentPageData();
+  drawTableLink(ctx, pageData, getActiveLink(getCurrentLinks()));
+
+  // Весь текст страницы блоками одного цвета (формат 1.2). У старых
+  // разборов блоков нет — для них рисуем, как раньше, только найденные поля.
+  if (hasSegments(pageData)) {
+    drawSegmentsLayer(ctx, pageData, getCurrentLinks(), true, 'right');
+    return;
+  }
+  if (!_rightTextVisible) return;                 // «Весь текст» выключен — лист пустой
+  if (pageData) drawAllWords(ctx, pageData.words);
+
+  if (!mapping || Object.keys(mapping).length === 0) return;
+
+  // Используем те же scaleBlock/drawBaseBlocks что и левый canvas —
+  // state.imgDisplayW/H уже выставлены правильно для левого изображения.
+  // Справа оригинала документа никогда нет (это всегда синтетический белый
+  // лист), поэтому тексту внутри рамок мешать нечему — показываем его всегда.
+  const resolvedParsed = parsed || getCurrentParsed();
+  drawBaseBlocks(ctx, mapping, resolvedParsed, true);
+
+  // То же наведение, что и слева (getActiveFieldName) — чтобы при hover на
+  // блок или на строку в списке справа подсветка "вспыхивала" ОДИНАКОВО
+  // на обеих сторонах, а не только на левой.
+  const fieldName = getActiveFieldName();
+  if (fieldName) drawEmphasis(ctx, mapping, fieldName, resolvedParsed);
+  } finally {
+    drawLayers(ctx, getCurrentPageData(), getCurrentMapping(), 'right');
+  }
+}
+
+// Переключить видимость оригинального изображения слева
+function toggleLeftBg() {
+  _leftBgVisible = !_leftBgVisible;
+  const img = document.getElementById('previewImg');
+  const btn = document.getElementById('btnToggleLeft');
+  if (img) img.style.opacity = _leftBgVisible ? '1' : '0';
+  setSwitch(btn.id, _leftBgVisible);
+  // От видимости оригинала зависит, пишем ли текст внутри рамок слева
+  // (см. drawBaseBlocks/redrawCanvas) — перерисовываем сразу же.
+  redrawCanvas();
+}
+
+// Переключить видимость подсветки (найденных блоков+подписей) слева —
+// независимо от оригинала: иногда нужно увидеть ЧИСТЫЙ документ, когда
+// подписи наезжают на текст и мешают читать.
+let _leftHighlightVisible = true;
+function toggleLeftHighlight() {
+  _leftHighlightVisible = !_leftHighlightVisible;
+  setSwitch('btnToggleLeftHighlight', _leftHighlightVisible);
+  redrawCanvas();
+}
+
+// Переключить видимость белого фона справа
+function toggleRightBg() {
+  _rightBgVisible = !_rightBgVisible;
+  const sheet = document.getElementById('annotationSheet');
+  const btn   = document.getElementById('btnToggleRight');
+  if (sheet) sheet.classList.toggle('hidden', !_rightBgVisible);
+  setSwitch(btn.id, _rightBgVisible);
+}
+
+// Перерисовываем правый canvas при ресайзе
+window.addEventListener('resize', () => {
+  const mapping = getCurrentMapping();
+  if (mapping) drawAnnotationCanvas(mapping);
+});
+
+// ════════════════════════════════════════════════
+// RESULTS SEARCH
+// (примечание: раньше здесь был отдельный переключатель "подсветить всё" —
+// теперь все блоки и так всегда видны и слева, и справа, поэтому он не нужен;
+// resetHlAll() оставлен как пустая заглушка, чтобы не трогать вызовы ниже)
+// ════════════════════════════════════════════════
+function resetHlAll() {}
+function searchResultFields(query) {
+  // Раньше искало по элементам #bricksGrid .brick — таких элементов нет
+  // и не было в разметке (незавершённая фича), поэтому поиск всегда молча
+  // находил 0 совпадений. Теперь ищет напрямую по маппингу полей —
+  // по названию поля, подписи и распознанному значению.
+  const q = query.trim().toLowerCase();
+  const clearBtn = document.getElementById('resultsSearchClear');
+  clearBtn.style.display = q ? 'block' : 'none';
+
+  const mapping = getCurrentMapping() || {};
+  const parsed  = getCurrentParsed();
+  const fieldNames = Object.keys(mapping);
+  const total = fieldNames.length;
+  const matchedFields = [];
+
+  fieldNames.forEach(fieldName => {
+    const color = getFieldColor(fieldName);
+    const label = (color.label || (fieldName.startsWith('extra::') ? fieldName.replace('extra::', '') : fieldName)).toLowerCase();
+    const value = getFieldValue(fieldName, parsed).toLowerCase();
+    const hits = q === '' || fieldName.toLowerCase().includes(q) || label.includes(q) || value.includes(q);
+    if (hits && q !== '') matchedFields.push(fieldName);
+  });
+
+  // База (все блоки) всегда на месте и слева, и справа — поверх акцент на
+  // найденных по поиску, одинаково с обеих сторон. Текст внутри рамки —
+  // как и везде — слева только если оригинал скрыт, справа всегда.
+  // Есть блоки всего текста — ищем по ним: по тексту блока и по названию поля
+  const pdSearch = getCurrentPageData();
+  if (hasSegments(pdSearch)) {
+    state.searchIds = q === '' ? [] : visibleSegments(pdSearch).filter(sg => {
+      const label = sg.field ? (getFieldColor(sg.field).label || sg.field.replace('extra::', '')).toLowerCase() : '';
+      return String(sg.text || '').toLowerCase().includes(q) || label.includes(q);
+    }).map(sg => sg.id);
+    redrawCanvas(); redrawAnnotation();
+    document.getElementById('resultsSearchCount').textContent =
+      q === '' ? '' : `${state.searchIds.length}/${visibleSegments(pdSearch).length}`;
+    return;
+  }
+  state.searchIds = [];
+
+  const leftCanvas  = document.getElementById('highlightCanvas');
+  const rightCanvas = document.getElementById('annotationCanvas');
+  [[leftCanvas, !_leftBgVisible], [rightCanvas, true]].forEach(([canvas, drawText]) => {
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (canvas === rightCanvas && _rightTextVisible) {
+      const pd = getCurrentPageData();                 // весь текст — и во время поиска
+      if (pd) drawAllWords(ctx, pd.words);
+    }
+    if (total > 0) {
+      drawBaseBlocks(ctx, mapping, parsed, drawText);
+      if (q !== '') matchedFields.forEach(fn => drawEmphasis(ctx, mapping, fn, parsed));
+    }
+  });
+
+  const countEl = document.getElementById('resultsSearchCount');
+  countEl.textContent = q === '' ? '' : `${matchedFields.length}/${total}`;
+}
+
+function clearResultSearch() {
+  const input = document.getElementById('resultsSearchInput');
+  input.value = '';
+  searchResultFields('');
+}
+
+// ════════════════════════════════════════════════
+// LOG
+// ════════════════════════════════════════════════
+let logLines = 0;
+function addLog(msg, type='info') {
+  const body = document.getElementById('logBody');
+  const ts   = new Date().toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const div  = document.createElement('div');
+  div.className = 'log-line ' + type;
+  div.innerHTML = `<span class="ts">${ts}</span><span class="msg">${escHtml(msg)}</span>`;
+  body.appendChild(div); body.scrollTop = body.scrollHeight;
+  logLines++;
+  document.getElementById('logCount').textContent = logLines + ' записей';
+}
+function clearLog() {
+  logLines = 0; document.getElementById('logBody').innerHTML = '';
+  document.getElementById('logCount').textContent = '0 записей';
+}
+function toggleLog() {
+  state.logCollapsed = !state.logCollapsed;
+  document.getElementById('logBody').classList.toggle('hidden', state.logCollapsed);
+  document.getElementById('logToggle').classList.toggle('collapsed', state.logCollapsed);
+}
+
+// ════════════════════════════════════════════════
+// ВЫГРУЗКА
+// ════════════════════════════════════════════════
+function exportJSON() {
+  const res = state.results[state.currentResFileIdx];
+  if (!res) return;
+  // Выгружаем результат ровно в том виде, в каком его отдаёт сервис разбора
+  saveJsonFile(res.raw || res, `result_${res.filename || 'document'}.json`);
+  showToast('JSON сохранён', 'success');
+}
+
+function exportRawJSON() {
+  const res = state.results[state.currentResFileIdx];
+  const file = state.files[state.currentResFileIdx];
+  const id = (file && file.parseId) || (res && res.raw && res.raw.id);
+  if (!id) { showToast('У этого результата нет ID разбора', 'info'); return; }
+  downloadRawJson(id, (res && res.filename) || (file && file.name));
+}
+
+function copyResult() {
+  const res = state.results[state.currentResFileIdx];
+  if (!res) return;
+  navigator.clipboard.writeText(JSON.stringify(res.parsed_list[state.currentResPageIdx], null, 2))
+    .then(()=>showToast('Скопировано', 'success'))
+    .catch(()=>showToast('Ошибка копирования', 'error'));
+}
+
+// Встроен во фрейм: Esc внутри просмотра сообщаем странице снаружи — пусть
+// решает сама (страница разбора закрывает окно). О самой этой странице
+// просмотр ничего не знает: только отправляет событие. Встроить просмотр
+// может и чужая страница с другого адреса (или открытая с диска), поэтому
+// сообщение уходит любому родителю: в нём нет данных, только «нажали Esc».
+if (window.parent !== window) {
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !e.defaultPrevented) window.parent.postMessage({ source: 'dokanaliz-view', event: 'escape' }, '*');
+  });
+}
+
+// ════════════════════════════════════════════════
+// ЗАПУСК: /view?id=<ID разбора>
+// ════════════════════════════════════════════════
+
+{
+  const raw = new URLSearchParams(location.search).get('id');
+  const id = extractParseId(raw);
+  if (id) openParseById(id);
+  else if (raw) document.getElementById('previewEmptyText').textContent =
+    `«${raw}» не похоже на ID разбора: нужно 32 символа из цифр и букв a–f`;
+}
+</script>
+</body>
+</html>
+<!-- -->

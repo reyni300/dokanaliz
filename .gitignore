@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+
+# Секреты и локальные настройки
+.env
+*.local
+
+# Результаты разборов и служебные файлы
+dokanaliz-parser/data/*
+!dokanaliz-parser/data/parses/
+dokanaliz-parser/data/parses/*
+!dokanaliz-parser/data/parses/.gitkeep
+documents.db
+blocks_dump.json
+*.log
+
+# Выгрузка статического сайта
+dokanaliz-demo/

@@ -1,0 +1,13 @@
+# В образ попадает только код (см. Dockerfile): результаты разборов,
+# история git и служебные файлы не копируются.
+.git
+data
+tests
+**/__pycache__
+**/*.pyc
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.log
+blocks_dump.json

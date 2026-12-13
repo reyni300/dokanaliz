@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+data/*
+!data/parses/
+data/parses/*
+!data/parses/.gitkeep
+.venv/
+venv/
+*.log
+blocks_dump.json
